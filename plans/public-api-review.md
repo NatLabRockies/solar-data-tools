@@ -4,7 +4,7 @@
 - Review register: public tool
 - Reviewed revision: `e1cd896e6bd86f2fb12bd4c588af4f3a64103e92` (`main` at review time)
 - Branch when this plan was recorded: `cleanup`, at the same revision
-- Last revised: 2026-11-24, SD-01 annual quantile implementation checkpoint
+- Last revised: 2026-12-02, graded clear-sky state costs
 - Status: working document. Implementation requires issue-specific authorization.
 
 ## Purpose and authorization
@@ -1430,7 +1430,8 @@ with no usable candidate is a numerical failure, not a no-change finding.
 
 ##### SD-01 checkpoint — annual scalar quantile smoother
 
-- **Status, 2026-11-24:** implemented in the working tree for review.
+- **Completion status, 2026-11-24:** the annual scalar quantile checkpoint is
+  complete and committed in `be2cf15`.
 - **Construction:** `solardatatools/_tl1_l2d2p365.py` uses the specified
   daily-grid Fourier objective. It eliminates residual entries outside
   $\mathcal K$ at their unique minimum and restores those zeros in the
@@ -2403,8 +2404,8 @@ with no usable candidate is a numerical failure, not a no-change finding.
   $$
 
   The returned sequence $(0,0,1)$ costs $5$, while $(1,1,1)$ costs $1$.
-- **Proposed correction:** retain predecessor states and backtrack from a terminal
-  minimizer. Specify tie behavior.
+- **Correction:** retain predecessor states and backtrack from a terminal
+  minimizer within each contiguous daylight segment.
 - **Public-wrapper finding, 2026-11-11:** `DataHandler.detect_clear_sky`
   (around lines 2451–2468) optimizes first and then overwrites nighttime states
   with zero. In the example above, making the first entry nighttime changes
@@ -2418,7 +2419,11 @@ with no usable candidate is a numerical failure, not a no-change finding.
   minimization and traceback. This supersedes continuous forced-night
   optimization as a proposed alternative; post-hoc editing of a continuous
   unconstrained optimum is not the selected objective.
-- **Proposed verification:** compare path cost with exhaustive enumeration for
+- **Owner decision, 2026-11-24:** any minimum-cost path is acceptable. Use
+  state 0 to break ties between predecessors and between terminal states.
+  Keep the wrapper's quantile and loss-correction prerequisites. Use supplied
+  quantiles to verify the all-night case.
+- **Verification:** compare path cost with exhaustive enumeration for
   short binary sequences, including ties and asymmetric transition costs.
   Exercise `DataHandler.detect_clear_sky` with multiple daylight segments,
   one-sample segments, and no daylight. Verify independent optimal paths,
@@ -6437,3 +6442,46 @@ register.
   tests. The builder used Python 3.13.11, NumPy 2.4.2, scikit-learn 1.8.0,
   and CVXPY 1.8.1. Ruff lint, Ruff format, and `git diff --check` passed.
   The final review found no remaining issues.
+
+### 2026-11-24 — CLEAR-01 implementation authorized
+
+- **Scope:** pass the daylight mask into classification and trace back a
+  minimum-cost path in each contiguous daylight segment. Use state 0 to break
+  ties and report nighttime as non-clear. Keep the existing quantile and
+  loss-correction prerequisites.
+- **Acceptance:** exercise `DataHandler.detect_clear_sky` with supplied
+  quantiles and compare against exhaustive enumeration on short daylight
+  segments, including ties, asymmetric transition costs, one daylight
+  sample, and an all-night mask. Check that changing one segment leaves
+  another segment's labels unchanged.
+- **Implementation checkpoint:** all 18 wrapper cases passed, including 120
+  binary signals of lengths one through four across four transition-cost
+  pairs. The reported three-sample example now returns `(1, 1, 1)` at cost
+  1. Two direct-constructor regressions verify that string masks and masked
+  entries raise a `ValueError`. The full suite passed with 220 tests and one
+  skip for unavailable Dask on Python 3.13.11.
+
+### 2026-12-02 — Graded clear-sky state costs authorized
+
+- **Owner decision:** make graded state costs the default, with crossovers at
+  0.85 and 1.10 of the fitted reference and transition costs of 2.0 to enter
+  clear and 0.5 to leave it. Keep `state_cost="binary"` available with the
+  previous binary thresholds and transition defaults. Both modes use the
+  CLEAR-01 daylight-segment traceback.
+- **Graded costs:** the clear cost is piecewise linear in relative power, with
+  a minimum of zero at the fitted reference and cost 0.5 at both crossovers.
+  The non-clear cost is the positive part of one minus the clear cost.
+  Nonfinite observations or references and nonpositive references use binary
+  costs.
+- **Crossover ties:** evaluate graded costs in at least double precision.
+  A sample equal to the crossover power in the inputs' common floating
+  precision receives exactly 0.5 in both states. Regression tests check both
+  crossovers and their immediate neighbors in float32 and float64.
+- **Fixture:** record three days of normalized measured power, a fixed fitted
+  reference, the daylight mask, and the expected labels. The fixture omits
+  calendar timestamps and equipment identifiers. The public-wrapper check
+  compares all labels and distinguishes the modes at identical settings.
+- **Verification:** the fixture contains 864 samples and distinguishes the
+  two state costs at 15 samples with equal thresholds and transition costs.
+  The graded paths match an independent minimum-cost calculation. The full
+  suite passed with 231 tests and one skip for unavailable Dask.

@@ -2338,17 +2338,27 @@ class DataHandler:
     def detect_clear_sky(
         self,
         quantile_level=0.90,
-        threshold_low=0.75,
-        threshold_high=1.2,
-        stickiness_high=0.1,
-        stickiness_low=4,
+        threshold_low=None,
+        threshold_high=None,
+        stickiness_high=None,
+        stickiness_low=None,
         loss_correction=True,
         verbose=False,
         nvals_dil=101,
         num_harmonics=[16, 3],
         regularization=0.1,
         solver="CLARABEL",
+        *,
+        state_cost="graded",
     ):
+        """Classify contiguous daylight segments independently and mark night non-clear.
+
+        The default graded costs cross at ratios of 0.85 and 1.10 to the fitted
+        quantile. The transition costs are 2.0 to enter clear and 0.5 to leave.
+        Pass ``state_cost="binary"`` for binary emissions with default thresholds
+        of 0.75 and 1.20 and transition costs of 4.0 and 0.1. Explicit threshold
+        and transition arguments override the defaults for the selected mode.
+        """
         if self._ran_pipeline and not self._stage_usable("final daylight"):
             self._record_stage("clear sky", "skipped", "Requires final daylight.")
             return
@@ -2398,6 +2408,7 @@ class DataHandler:
                     / factors["soiling"]
                     / factors["degradation"]
                 ).ravel(order="F")
+            daytime = self.boolean_masks.daytime
             csd = ClearSkyDetection(
                 signal,
                 q_undilated,
@@ -2405,10 +2416,10 @@ class DataHandler:
                 threshold_high=threshold_high,
                 stickiness_high=stickiness_high,
                 stickiness_low=stickiness_low,
+                daytime_mask=daytime.ravel(order="F"),
+                state_cost=state_cost,
             )
             clear = csd.get_clearsky_sig()
-            daytime = self.boolean_masks.daytime
-            clear[~daytime.ravel(order="F")] = 0
             self.clearsky_sig = clear
             self.boolean_masks.clear_times = clear.reshape(
                 daytime.shape, order="F"
