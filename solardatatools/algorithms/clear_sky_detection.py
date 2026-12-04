@@ -2,9 +2,8 @@
 Clear Sky Detection Module
 Author: Mehmet Giray Ogut
 Date: June 11, 2025
-This module contains functions to detect clear sky periods
-by applying a dynamic programming approach
-on the input data (cake) and estimated 98th percentile (Q98).
+Label clear-sky samples in measured PV power by dynamic programming using
+a fitted quantile reference.
 """
 
 import numpy as np

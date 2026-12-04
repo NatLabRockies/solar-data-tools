@@ -417,15 +417,68 @@ dh.fit_statistical_clear_sky_model()
 ```
 This fits a *smooth, multiperiodic* model of the instantaneous 90th percentile of the power data, as explained in [this paper](https://ieeexplore.ieee.org/abstract/document/10749393). Under the hood, this invokes the [spcqe package](https://github.com/cvxgrp/spcqe). Check out this [demo](getting_started/notebooks/clearsky_estimation_demo.nblink) for more information.
 
-## Running clear sky data labeling
+(clear-sky-labeling)=
+## Labeling clear-sky samples
 
-The clear sky labeling subroutine leverages the results from the main pipeline, the loss factor estimation, and the clear sky model fitting, all described above. After the main pipeline is run, the user may run:
+After running the pipeline, use `detect_clear_sky` to label individual samples
+of PV power. On success, `dh.boolean_masks.clear_times` is a Boolean array
+aligned with `dh.corrected_observed_matrix`. If the pipeline applied relative
+time-shift correction, both use the corrected clock. `dh.daily_flags.clear`
+contains the pipeline's separate day-level results.
+
 ```python
-dh.detect_clear_sky()
-```
-If either or both of the loss factor estimation and clear sky estimation modules have not been run, the Data Handler will run those modules automatically when `detect_clear_sky` is called. (The Data Handler will not re-run these modules if they've already been invoked and will just make use of the outputs.)
+import numpy as np
 
-Check out this [demo](getting_started/notebooks/clearsky_detection_demo.nblink) for more details.
+dh.detect_clear_sky(loss_correction=False)
+clear_times = dh.boolean_masks.clear_times
+measured_clear_times = clear_times & np.isfinite(dh.corrected_observed_matrix)
+```
+
+A daylight gap can still receive a clear label through the transition model.
+Use `measured_clear_times` to select clear samples with measured power.
+
+The detector uses the pipeline's daylight mask and the requested power
+quantile, which defaults to the fitted 90th percentile. It fits that quantile
+when it is missing. With `loss_correction=True` (the default), it also needs
+usable degradation and soiling factors and power declared in W or kW. Set
+`loss_correction=False` to classify the signal directly against the fit.
+
+### State costs and transition costs
+
+For each contiguous daylight segment, the detector finds the label sequence
+with the lowest sum of sample costs and transition costs. Nighttime samples
+are labeled non-clear. The graded mode assigns a clear cost that increases
+linearly with relative deviation from the fit, with a separate slope on each
+side. The two sample costs are equal at the lower and upper crossovers.
+Between the crossovers, the sample cost favors clear. The transition costs can
+keep a clear run going through a brief out-of-band dip.
+
+| Mode | Lower and upper thresholds | Non-clear to clear (`stickiness_low`) | Clear to non-clear (`stickiness_high`) |
+| --- | --- | ---: | ---: |
+| `graded` (default) | 0.85 and 1.10 of the fit | 2.0 | 0.5 |
+| `binary` | 0.75 and 1.20 of the fit | 4.0 | 0.1 |
+
+Use `state_cost="binary"` for the binary sample costs. Use `threshold_low`,
+`threshold_high`, `stickiness_low`, and `stickiness_high` to override the
+selected mode's defaults. The first sample of each daylight segment pays only
+its sample cost. Within a segment, leaving and then re-entering clear costs
+2.5 under the graded defaults. Whether a dip interrupts a clear run depends
+on how much sample cost the two switches save. Sample costs are summed over
+observations, so the same transition costs can produce different persistence
+in minutes at different sampling intervals.
+
+```{figure} images/clear-sky-state-costs.png
+:alt: Graded costs cross at 85 and 110 percent of the fitted reference. A brief recovery in measured power receives clear labels only in binary mode.
+
+Graded state costs and a measured PV power excerpt. The lower panel uses the
+same 85% and 110% thresholds and the same transition costs in both modes. The
+amber interval marks a brief recovery labeled clear only by the binary mode.
+```
+
+See the [clear-sky detection demo](getting_started/notebooks/clearsky_detection_demo)
+to run the comparison on the bundled fixture, or the
+[classifier reference](reference/solardatatools.algorithms.clear_sky_detection)
+for the objective and cost formulas.
 
 ## Other features
 
