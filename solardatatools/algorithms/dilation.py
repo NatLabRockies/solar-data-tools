@@ -76,7 +76,7 @@ class Dilation:
             )
         if units is None:
             if scale_to_kw and self.dh.power_units == "W":
-                mat /= 1000
+                mat = mat / 1000
                 units = "kW"
             else:
                 units = self.dh.power_units

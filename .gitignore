@@ -336,3 +336,6 @@ tags
 
 # Local Oahu linearity study
 /studies/quality-02-oahu/
+
+# Local dilation heatmap study
+/studies/dil-01/

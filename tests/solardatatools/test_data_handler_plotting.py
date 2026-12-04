@@ -67,6 +67,41 @@ def test_handler_heatmap_selection(
         plt.close(fig)
 
 
+@pytest.mark.parametrize("space", ["original", "dilated"])
+def test_dilation_heatmap_preserves_watt_values(prepared_handler, space):
+    handler = prepared_handler
+    handler.raw_data_matrix = np.asfortranarray(handler.raw_data_matrix)
+    handler.daytime_analysis = SimpleNamespace(
+        sunrise_estimates=np.full(3, 7), sunset_estimates=np.full(3, 17)
+    )
+    handler.apply_time_dilation(nvals_dil=11)
+    dilation = handler.dilation_object
+    assert np.shares_memory(dilation.signal_ori, handler.raw_data_matrix)
+
+    raw = handler.raw_data_matrix.copy()
+    original = dilation.signal_ori.copy()
+    dilated = dilation.signal_dil.copy()
+    if space == "original":
+        watts = raw
+    else:
+        watts = dilated[1:].reshape(dilation.nvals_dil, dilation.ndays, order="F")
+
+    for _ in range(2):
+        fig = dilation.plot_heatmap(space=space)
+        try:
+            ax, colorbar = fig.axes
+            np.testing.assert_array_equal(
+                ax.images[0].get_array().filled(np.nan), watts / 1000
+            )
+            assert colorbar.get_ylabel() == "kW"
+        finally:
+            plt.close(fig)
+
+    np.testing.assert_array_equal(handler.raw_data_matrix, raw)
+    np.testing.assert_array_equal(dilation.signal_ori, original)
+    np.testing.assert_array_equal(dilation.signal_dil, dilated)
+
+
 def test_handler_daily_energy_preserves_flag_dates_and_units(prepared_handler):
     handler = prepared_handler
     energy = handler.daily_signals.energy.copy()
