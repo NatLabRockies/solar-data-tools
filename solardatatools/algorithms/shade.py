@@ -398,8 +398,6 @@ class ShadeAnalysis:
             y[use_set] == (x1 + x2 - x3)[use_set],
             x2 >= 0,
             cvx.diff(x2, k=2, axis=0) <= 0,
-            x2[:, 0] == 0,
-            x2[:, -1] == 0,
             # cvx.diff(x2, k=4, axis=1) <= 0,
             x2 - np.tile(mu, (y.shape[0], 1)) == (q_mat @ z2).T,
             x3 >= 0,

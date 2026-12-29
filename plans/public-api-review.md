@@ -4,7 +4,7 @@
 - Review register: public tool
 - Reviewed revision: `e1cd896e6bd86f2fb12bd4c588af4f3a64103e92` (`main` at review time)
 - Branch when this plan was recorded: `cleanup`, at the same revision
-- Last revised: 2026-12-02, graded clear-sky state costs
+- Last revised: 2026-12-29, SHADE-04 scientific review and closeout
 - Status: working document. Implementation requires issue-specific authorization.
 
 ## Purpose and authorization
@@ -94,7 +94,19 @@ tracked within the current cleanup under TIME-02 and QUALITY-02; issue
 SD-07 and its SD-01 cross-reference. Neither is deferred by this section, and
 their recorded verification requirements remain unchanged.
 
-### Latest completion status (2026-11-24)
+### Latest completion status (2026-12-29)
+
+**SHADE-04 is closed following scientific review.** The two-line estimator
+correction and six regression tests are in the `cleanup` working tree based
+on `1895ec4`, pending the owner's commit. Section 3 records the findings and
+remaining bias. Section 9 records verification and review scope. SHADE-01,
+QUANT-01 and the remaining native decomposition work stay open.
+
+| Completed work | Commit | Outcome |
+| --- | --- | --- |
+| DIL-01 | `1895ec4` | Repeated heatmaps preserve both stored signals and the shared handler matrix. The commit includes regression tests for both grids. |
+| CLEAR-01 | `7a1927f`, `9b50945` | Independent daylight-segment traceback, graded state costs by default, optional binary costs, and updated documentation and demo. |
+| SD-01 annual scalar quantile smoother | `be2cf15` | One native CVXPY Fourier model across solvers. Density, clear-day, and sunrise/sunset callers use the named result. The shift and capacity migrations remain open. |
 
 SENSOR-02 is complete on `cleanup` in `f3c3c45`. The committed diff matches
 the independently reviewed hash. The final review found no remaining issues
@@ -162,7 +174,7 @@ Empirical choices also require validation.
 | Time transformations — TIME-01/TIME-02 | Completed in `e0a365d`. | Fractional-second and partial-day inputs through matrices, extra columns, mask export, profiler coordinates, and the midnight advisory. |
 | Native decomposition — SD-01/SD-03/SD-05/SD-06 | Specify result fields, Fourier/penalty details, numerical tolerances, solver-option migration, and recurrence-compatible pooled support. | Pipeline solver pass-through and a recurring shift ending partway through a cycle, including its single fixed-support refit. |
 | Capacity/time-shift selection — CAP-02/SHIFT-01 | Validate bounded endpoint extension, numerical constancy, screening, and the recurrence advisory; remove contradictory correction suppression. | Selection and plots share the verified reference, including zero error; accepted short-lived shifts survive correction application. |
-| Clear-sky classification — CLEAR-01 | Apply the agreed independent-daylight-segment objective through the public wrapper. | `DataHandler.detect_clear_sky` agrees with exhaustive segment-wise path optimization. |
+| Clear-sky classification — CLEAR-01 | Completed in `7a1927f`, documented in `9b50945`. | `DataHandler.detect_clear_sky` checked against exhaustive paths on short segments and a measured-power fixture. |
 | LFA accounting — LFA-05 | Carry the agreed observed-only accounting, filled fitting vector, partial-day factors, measured-zero handling, and positivity-based admission with existing quality/outage flags. | Equivalent W/Wh and kW/kWh inputs through the handler to fit masks, totals, and Shapley factors. |
 | Native LFA/Dask — LFA-03/LFA-06/LFA-07, DH-07 | Validate the transferred soiling model, distinguish incomplete numerical screening from no soiling, retain accepted snapshots, and remove the Dask duration gate. | Short-record and failed-candidate/refinement cases through direct LFA and per-key Dask reports. |
 | Shading — SHADE-01 | Specify integration weights, endpoint conventions, empty target days, and eligibility through annotation aggregation. | Reconstruction and heatmap/polar outputs preserve energy/additivity where defined and exclude unavailable fractions. |
@@ -2393,25 +2405,28 @@ with no usable candidate is a numerical failure, not a no-change finding.
 
 #### CLEAR-01 — Dynamic programming does not recover a minimum-cost path [P1]
 
-- **Location:** `ClearSkyDetection.find_optimal_path`, approximately lines 84–104.
-- **Finding:** prefix costs are accumulated, but the returned labels are their
-  independent columnwise minimizers; there is no traceback from the terminal
-  minimum. With `sig=[0,1,1]`, unit quantile estimates, and default transition
-  costs, the emission losses are
+- **Completion:** `7a1927f` implements independent daylight-segment traceback
+  through `DataHandler.detect_clear_sky`. Graded costs are the default.
+  `state_cost="binary"` retains the historical costs used in the example below.
+  See `9b50945` for documentation and the demo, and Section 9 for verification.
+- **Original finding:** `ClearSkyDetection.find_optimal_path` selected the
+  minimizer of each prefix cost independently and omitted traceback from the
+  terminal minimum. With `sig=[0,1,1]`, unit quantile estimates, and the
+  historical binary defaults, the emission losses are
 
   $$
   L=\begin{bmatrix}0&1&1\\1&0&0\end{bmatrix}.
   $$
 
-  The returned sequence $(0,0,1)$ costs $5$, while $(1,1,1)$ costs $1$.
+  The old sequence $(0,0,1)$ costs $5$, while $(1,1,1)$ costs $1$.
 - **Correction:** retain predecessor states and backtrack from a terminal
   minimizer within each contiguous daylight segment.
 - **Public-wrapper finding, 2026-11-11:** `DataHandler.detect_clear_sky`
-  (around lines 2451–2468) optimizes first and then overwrites nighttime states
-  with zero. In the example above, making the first entry nighttime changes
-  the optimal unconstrained path to $(0,1,1)$, costing $4$, although the
-  forced-night feasible path $(0,0,0)$ costs $2$. Traceback alone does not fix
-  the public result.
+  optimized first and then overwrote nighttime states with zero. In the
+  example above, overwriting the first entry of the optimal path gives
+  $(0,1,1)$ at cost $4$ under the historical continuous objective, although
+  the forced-night feasible path $(0,0,0)$ costs $2$. Traceback alone would
+  have left this error in the wrapper.
 - **Owner decision, 2026-11-11:** optimize each contiguous daylight segment
   independently. Exclude nighttime from the transition model and report it as
   non-clear. Do not impose transitions across night or enter/leave penalties
@@ -2423,11 +2438,10 @@ with no usable candidate is a numerical failure, not a no-change finding.
   state 0 to break ties between predecessors and between terminal states.
   Keep the wrapper's quantile and loss-correction prerequisites. Use supplied
   quantiles to verify the all-night case.
-- **Verification:** compare path cost with exhaustive enumeration for
-  short binary sequences, including ties and asymmetric transition costs.
-  Exercise `DataHandler.detect_clear_sky` with multiple daylight segments,
-  one-sample segments, and no daylight. Verify independent optimal paths,
-  nighttime outputs, and independence from changes in a different segment.
+- **Verification:** wrapper tests compare short binary sequences with
+  exhaustive enumeration, including ties and asymmetric transition costs.
+  They cover independent daylight segments, a one-sample segment, nighttime
+  outputs, and an all-night mask.
 
 ### `solardatatools/algorithms/clipping.py`
 
@@ -2463,14 +2477,14 @@ with no usable candidate is a numerical failure, not a no-change finding.
 
 #### DIL-01 — Heatmap unit conversion mutates stored signals [P1]
 
-- **Location:** `Dilation.plot_heatmap`, approximately lines 59–71.
-- **Finding:** reshaped signal views are divided in place by 1000. Repeated plots
-  repeatedly scale the stored data; depending on layout, storage can also be
-  shared with the handler matrix.
-- **Proposed correction:** copy before conversion or use an out-of-place
-  expression. Coordinate the plotting-purity contract with DH-01.
-- **Proposed verification:** repeated plots in both original and dilated spaces;
-  assert unchanged source arrays and unchanged later computations.
+- **Completion, 2026-12-03:** `1895ec4` converts watts to kilowatts out of
+  place in `Dilation.plot_heatmap`, consistent with DH-01.
+- **Original finding:** in-place division of reshaped views repeatedly scaled
+  the stored signal and could also modify the handler matrix through shared
+  storage.
+- **Verification:** `test_dilation_heatmap_preserves_watt_values` plots twice
+  in each space and checks displayed values, kW labels, both stored signals,
+  and the shared handler matrix. Section 9 records the downstream checks.
 
 ### `solardatatools/algorithms/loss_factor_analysis.py`
 
@@ -3310,6 +3324,10 @@ retirement, and verification. QUANT-01 remains a separate plotting correction.
 
 #### SHADE-01 — Resampling applies energy normalization to incompatible components [P2]
 
+- **Coordination with SHADE-04:** establish the forward transform's energy
+  convention before specifying the source integration weights below. Retain
+  the agreed shared linear map. SHADE-04 evaluates the fitted components
+  before this map is applied.
 - **Locations:** ratio construction near line 199; annotation calls near lines
   237 and 280; component reconstruction near lines 96–106;
   `undo_batch_process` normalization near line 453.
@@ -3425,6 +3443,113 @@ retirement, and verification. QUANT-01 remains a separate plotting correction.
 - **Proposed verification:** repeated runs with changed weights agree with fresh
   instances, and structural changes trigger reconstruction. Coordinate with
   SD-06; merely retaining a problem object is not a complete re-solve mechanism.
+
+#### SHADE-04 — Apparent shade on unshaded PV systems [P1, closed]
+
+**Disposition, 2026-12-29.** Scientific review passed. The accepted change
+to `ShadeAnalysis.make_osd_problem` removes only `x2[:, 0] == 0` and
+`x2[:, -1] == 0`. The basis, objective, weights, remaining constraints,
+forward transform and public signatures are unchanged. Section 9 records
+the regression checks and public API review.
+
+**Why the endpoints matter.** `batch_process` interpolates between the first
+and last samples retained by the daylight mask. Both can have positive
+power. Of 33,241 profiles in the shipped corpus, 32,938 have two positive
+endpoints and only nine have two zero endpoints. Fixing both to zero
+restricts the entire profile through its six basis coefficients.
+
+For one declination row,
+write $c=\mu+Qz$, where $Q\in\mathbf{R}^{256\times 6}$ contains the first
+six columns of the shipped basis. In zero-based array coordinates, take
+$I=(0,255,1,254,24,231)$ and let $Q_I$ consist of those rows in that order.
+Solving $Q_I^T w=Q^T\mathbf{1}$ gives
+
+$$
+\mathbf{1}^T c=b+w^T c_I,\qquad
+b=\mathbf{1}^T\mu-w^T\mu_I\simeq55.8021.
+$$
+
+In the historical formulation the first two terms of $w^T c_I$ vanish
+and the other four are nonnegative. This gives a lower bound of 55.8021.
+The independent reviewer also minimized $\mathbf{1}^T c$ subject to
+$c=\mu+Qz$ and $c\geq0$. The minimum row sum was **55.8133** with the
+two endpoint equalities and **0.1724** without them.
+
+For a positive resampled sum, `batch_process` preserves the daily sum of
+capacity-normalized samples. Multiplying by the sampling interval in hours
+gives equivalent full-power hours. Averaging triples preserves energy and
+divides the sample sum by three. The historical bound corresponds to 4.65 h
+at five minutes and 13.95 h at fifteen minutes. The largest observed
+fifteen-minute row summed to 33.11 (8.28 h). The bound applies to clear
+production alone. The signed residual $r$ in $y=c-s+r$ on observed bins
+allows zero shade even when clear production exceeds observations.
+
+**Synthetic controls.** The local `studies/shade-04/` study reproduced the
+Phoenix 2022–23 controls at `1895ec4`. Each comparison used the same
+transformed observations, `power=8` and weights $(20,1,500,0.3)$ with a
+fresh analysis per fit. Estimated loss is total fitted shade divided by
+total fitted clear energy on the daylight grid before inverse resampling.
+Each of the 568 common dates contributes its rounded Cooper declination
+row, including fitted internal gaps, without extrapolation. Known loss
+compares simulated AC energy with the unobstructed system on those dates.
+
+| Synthetic system | Known loss | Historical | Revised |
+| --- | ---: | ---: | ---: |
+| South, 5 min | 0% | 23.63% | 1.88% |
+| Equal east/west, 5 min | 0% | 29.40% | 1.60% |
+| South with morning obstruction, 5 min | 2.12% | 19.64% | 3.52% |
+| South, 15 min means of the same AC series | 0% | 63.93% | 1.63% |
+
+**Independent verification.** All four revised CLARABEL fits returned
+`optimal` and reproduced the saved MOSEK loss estimates to the precision
+shown. Maximum constraint violation was below $10^{-8}$. Independent
+reconstruction of the saved objectives agreed within $1.2\times10^{-8}$
+relative error.
+
+**Remaining bias.** The revised fits still assign 1.60–1.88% loss to
+unshaded systems and overestimate the obstruction by 1.40 percentage points.
+The obstruction also changes clear-day selection. Only the comparison of
+endpoint settings within each system holds the transformed input fixed.
+General calibration accuracy remains open.
+
+**Measured controls.** Weighting each fitted row by its number of selected
+clear days gave 25.64% historical and 8.57% revised loss for the classic
+example (518 days), and 21.60% and 4.00% for the minor example (574 days).
+Neither site has an unshaded reference. These comparisons characterize
+fitted behavior. Physical losses are unknown.
+
+#### SHADE-05 — Reconstruction fails for dates outside the fitted declination range [P1]
+
+- **Locations:** `ShadeAnalysis.transform_data`, `run`, `_unroll_estimate`,
+  `_unroll_normalized_shade_loss`, and `analyze_yearly_energy`.
+- **Finding:** `transform_data` constructs a row for every integer declination
+  between the extremes observed on selected clear days. Both unrolling
+  methods look up the rounded Cooper declination of every calendar date.
+  Outside the fitted range, the lookup returns no rows. Assigning the empty
+  result to a daily column raises a `ValueError` after a successful solve.
+  The annual analysis instead evaluates linear extrapolations beyond the
+  fitted range.
+- **Reproduction:** in the 2022–23 Phoenix unshaded south-facing five-minute
+  control, the fitted rows span $-21^\circ$ through $+22^\circ$. Of 730 dates,
+  568 have a corresponding row and 162 fall outside the range. CLARABEL
+  returned `optimal`, then `run()` failed assigning shape `(0, 256)` to
+  `(256,)`. The same lookup failed with the historical fit at `1895ec4`
+  and the SHADE-04 free-endpoint fit.
+- **Proposed correction, pending owner review:** preserve the calendar and
+  report coverage. Retain fitted rows for internal gaps with no observed
+  clear days. Mark estimates outside the fitted range unavailable and
+  exclude those dates from shade classifications and loss totals. Specify
+  one boundary convention for the rounded daily lookup and continuous
+  annual interpolation, including dates that round to an endpoint from
+  outside the interpolation interval. The proposed default avoids
+  extrapolation. SHADE-01 owns resampling within a supported date and
+  SHADE-04 owns the fitted daylight profiles.
+- **Proposed verification:** exercise the public `run()` path with dates
+  beyond both ends, both endpoints, an internal gap, and complete coverage.
+  Check calendar alignment, unchanged in-range estimates, and consistent
+  availability in heatmap and polar annotations and annual reporting.
+  Verify that unavailable dates contribute neither zero-loss observations
+  nor energy to either side of a reported loss fraction.
 
 ### `solardatatools/algorithms/soiling.py`
 
@@ -5546,7 +5671,8 @@ register.
   Python 3.13.11 in `sdt-dev` and `MPLBACKEND=Agg`. `git diff --check` passed.
 - **Review and remaining scope:** independent public-tool review inspected the
   diff and plotting call path and reported no findings. The reviewer did not
-  rerun the tests. The owner accepted the result. DIL-01 remains open.
+  rerun the tests. The owner accepted the result. DIL-01 was separate and
+  subsequently closed in `1895ec4`.
 
 ### 2026-11-11 — DH-02 clock frame contract approved
 
@@ -6485,3 +6611,58 @@ register.
   two state costs at 15 samples with equal thresholds and transition costs.
   The graded paths match an independent minimum-cost calculation. The full
   suite passed with 231 tests and one skip for unavailable Dask.
+
+### 2026-12-28 — Completion record through `1895ec4`
+
+- **SD-01, 2026-11-24:** `be2cf15` completed the annual scalar quantile
+  smoother and migrated its callers. Section 2 records the mathematical
+  contract, numerical checks, and remaining solver-dispatch work.
+- **CLEAR-01, 2026-12-02–03:** `7a1927f` completed the traceback and graded
+  costs described above. The focused review passed all 31 classifier cases.
+  `9b50945` documented corrected-clock labels and both cost models in the
+  user guide, reference, and demo using the bundled measured-power fixture.
+- **DIL-01, 2026-12-03:** the source and ignore-rule changes in `1895ec4`
+  match the independently reviewed diff. The local measured-data study
+  passed all 16 checks, including re-dilation and undilation after repeated
+  plots. The commit also added a tracked regression for each plotting space.
+  A subsequent check of the committed plotting module passed all 17 tests,
+  including both new cases.
+
+### 2026-12-28 — SHADE-04 investigation proposed
+
+- **Owner direction:** record apparent shade on unshaded systems separately
+  from inverse resampling (SHADE-01) and fit reuse (SHADE-03). Prioritize
+  the synthetic investigation and establish the forward energy convention
+  before implementing SHADE-01.
+- **Evidence and scope:** Section 3 distinguishes the independently checked
+  basis bound from the reported synthetic fits. This update authorizes only
+  the plan edit. Experiments and implementation await separate direction.
+
+### 2026-12-29 — SHADE-04 closed after scientific review
+
+- **Owner decision.** Following the local study, the owner authorized
+  removal of the two clear-sky endpoint equalities and regression coverage
+  for four synthetic controls and two measured examples. The scientific
+  review passed and the owner accepted the bounded correction. The owner
+  will commit the changes.
+- **Regression coverage.** All six [shade tests](../tests/solardatatools/test_shade.py)
+  failed against the historical formulation and passed with the correction.
+  They use CLARABEL on three adjacent declination profiles per case to
+  isolate the decomposition. The reviewer verified both CSVs against the
+  source snapshots to the documented rounding precision and independently
+  calculated 3.4105% known obstruction loss for the 36-day regression window.
+  The 568-date comparison in Section 3 uses the full fitted grids.
+- **Redistribution.** The owner authorized public release of the measured
+  examples with anonymization. The [measured fixture](../tests/fixtures/shade/README.md)
+  contains clear-day averages normalized by each record's apparent capacity
+  (95th percentile of valid AC readings). It omits site IDs, dates, raw
+  readings and absolute capacities. The original files and study snapshots
+  remain local.
+- **Verification.** The implementation run recorded 239 tests passed and
+  one skip for unavailable Dask. Ruff lint and format checks passed.
+  The independent reviewer ran the six focused tests and four synthetic
+  pipeline cases. The review found no regression attributable to SHADE-04.
+- **Public API review.** On both `1895ec4` and the revised working tree, the
+  five-minute south fit succeeded, then `ShadeAnalysis.run()` failed during
+  reconstruction on dates outside the fitted range. The other three public
+  runs completed. The pre-existing reconstruction defect is tracked separately.
