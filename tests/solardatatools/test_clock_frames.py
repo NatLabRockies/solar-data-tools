@@ -124,6 +124,35 @@ def test_pipeline_keeps_clock_frames_aligned(monkeypatch, periodic_detector):
         )
 
 
+def test_masked_flags_keep_missing_samples_aligned_with_source_rows():
+    times = pd.date_range("2023-03-18", periods=48, freq="h")
+    source = pd.DataFrame({"power": 1.0}, index=times)
+    # Only the first observation at 10:00 was retained on the regular grid.
+    dh = DataHandler(pd.concat([source, source.iloc[[10]]]))
+    dh.data_frame = dh.data_frame_raw.iloc[:-1].copy()
+    dh.make_data_matrix()
+    dh.time_shifts = True
+    dh.time_shift_analysis = TimeShift()
+    dh.time_shift_analysis.roll_by_index = np.array([2, 0])
+
+    flags = np.ma.zeros((24, 2), dtype=bool)
+    flags[12, 0] = True
+    flags[13, 0] = np.ma.masked
+    flags[:, 1] = np.ma.masked
+    dh.augment_data_frame(flags, "shade_detect")
+
+    expected = pd.Series(False, index=times, dtype="boolean", name="shade_detect")
+    expected.iloc[10] = True
+    expected.iloc[11] = pd.NA
+    expected.iloc[24:] = pd.NA
+    pd.testing.assert_series_equal(
+        dh.data_frame["shade_detect"], expected, check_index_type=False
+    )
+    raw = dh.data_frame_raw["shade_detect"]
+    pd.testing.assert_series_equal(raw.iloc[:-1], expected, check_freq=False)
+    assert pd.isna(raw.iloc[-1])
+
+
 def test_time_shift_refit_uses_same_input_and_keeps_previous_fit_on_failure(
     monkeypatch,
 ):

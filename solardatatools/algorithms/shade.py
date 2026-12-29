@@ -65,6 +65,28 @@ class ShadeAnalysis:
         )
         return state
 
+    def _declination_rows(self, angles=None):
+        # The fitted grid includes internal gaps in the clear-day observations.
+        if angles is None:
+            angles = delta_cooper(self.dh.day_index.dayofyear.values)
+        return self.data_transformed.index.get_indexer(my_round(angles, 1))
+
+    @property
+    def daily_coverage(self):
+        """Boolean mask of dates with a fitted row, aligned with ``dh.day_index``.
+
+        Returns None until all three fitted components are available.
+        Uncovered dates have NaN columns in all four original-grid estimates.
+        """
+        if (
+            self.data_transformed is None
+            or self.clear_sky_component is None
+            or self.shade_component is None
+            or self.residual_component is None
+        ):
+            return None
+        return self._declination_rows() >= 0
+
     def run(
         self,
         power=8,
@@ -78,6 +100,13 @@ class ShadeAnalysis:
         lambd=None,
         q_mat=None,
     ):
+        """Fit shade profiles and reconstruct estimates on the full calendar.
+
+        A date is covered when its rounded Cooper declination has a fitted
+        row, including rows between observed clear-day declinations. Use
+        ``daily_coverage`` to select the same dates for shade and clear-sky
+        energy totals. All estimates are NaN on uncovered dates.
+        """
         if not self.has_run:
             dn, dt = self.transform_data(power)
             self.data_normalized = dn
@@ -90,41 +119,39 @@ class ShadeAnalysis:
         self.clear_sky_component = variable_dict["clear-sky"].value / self.scale_factor
         self.shade_component = variable_dict["shade"].value / self.scale_factor
         self.residual_component = variable_dict["residual"].value / self.scale_factor
-        # create estimates in shape of original data
-        self.clear_sky_estimate = undo_batch_process(
-            self._unroll_estimate(self.clear_sky_component),
-            self.dh.boolean_masks.daytime,
+        self.clear_sky_estimate = self._to_clock(
+            self._unroll_estimate(self.clear_sky_component)
         )
-        self.shade_estimate = undo_batch_process(
-            self._unroll_estimate(self.shade_component), self.dh.boolean_masks.daytime
+        self.shade_estimate = self._to_clock(
+            self._unroll_estimate(self.shade_component)
         )
         self.power_estimate = self.clear_sky_estimate - self.shade_estimate
-        self.residual_estimate = undo_batch_process(
-            self._unroll_estimate(self.residual_component),
-            self.dh.boolean_masks.daytime,
+        self.residual_estimate = self._to_clock(
+            self._unroll_estimate(self.residual_component)
         )
 
     def analyze_yearly_energy(self):
+        """Interpolate daily energy within the fitted range of declinations.
+
+        Dates rounding to a terminal row retain its value beyond the last
+        interpolation point. Other out-of-range dates have NaN model values.
+        """
         if not self.has_run:
             self.run()
 
-        # get scale factor for converting column sum to energy
-        N = self.dh.data_sampling
-        scale = N / 60
-        # construct function to map from declination angle to total daily
-        # integral of component
-        f_loss = interp1d(
-            self.data_transformed.index.values,
-            np.sum(self.shade_component, axis=1) * scale,
-            bounds_error=False,
-            fill_value="extrapolate",
-        )
-        f_clear = interp1d(
-            self.data_transformed.index.values,
-            np.sum(self.clear_sky_component, axis=1) * scale,
-            bounds_error=False,
-            fill_value="extrapolate",
-        )
+        scale = self.dh.data_sampling / 60
+        days = np.arange(1, 366)
+        angles = delta_cooper(days)
+        covered = self._declination_rows(angles) >= 0
+        grid = self.data_transformed.index.to_numpy()
+        order = np.argsort(grid)
+
+        def daily_energy(component):
+            energy = np.full(days.size, np.nan)
+            # np.interp holds the endpoint value within the last half-bin.
+            totals = component.sum(axis=1) * scale
+            energy[covered] = np.interp(angles[covered], grid[order], totals[order])
+            return energy
 
         avg_energy = pd.DataFrame(
             data=np.sum(self.data, axis=0), index=self.dh.day_index
@@ -133,11 +160,11 @@ class ShadeAnalysis:
         avg_energy = avg_energy.loc[self.dh.daily_flags.clear]
         avg_energy = avg_energy.groupby("doy").mean() * scale
         avg_energy.columns = ["empirical"]
-        sl = f_loss(delta_cooper(np.arange(365) + 1))
-        cs = f_clear(delta_cooper(np.arange(365) + 1))
+        sl = daily_energy(self.shade_component)
+        cs = daily_energy(self.clear_sky_component)
         self.year_analysis_df = pd.DataFrame(
             data={"shade loss": sl, "clear sky": cs, "SD model": cs - sl},
-            index=np.arange(365) + 1,
+            index=days,
         )
         self.year_analysis_df = self.year_analysis_df.join(avg_energy)
 
@@ -189,35 +216,41 @@ class ShadeAnalysis:
         return plt.gcf()
 
     def _unroll_normalized_shade_loss(self):
-        M = self.data_transformed.shape[1]
-        unrolled = np.zeros((M, self.dh.num_days))
         metric = np.zeros_like(self.shade_component)
         # cond = ~np.isclose(self.clear_sky_component, 0)
         cond = self.clear_sky_component >= 0.02 * np.nanquantile(
             self.clear_sky_component, 0.98
         )
         metric[cond] = self.shade_component[cond] / self.clear_sky_component[cond]
-        for ix, d in enumerate(
-            my_round(delta_cooper(self.dh.day_index.dayofyear.values), 1)
-        ):
-            slct = self.data_transformed.index == d
-            unrolled[:, ix] = metric[slct, :]
-        self.unrolled_shade = unrolled
+        self.unrolled_shade = self._unroll_estimate(metric)
 
     def _unroll_estimate(self, estimate):
-        """
-        Creates the "normalized" view of the data, with no nighttime and
-        M data points per day. The energy content of the columns are correct.
-        """
-        M = self.data_transformed.shape[1]
-        unrolled = np.zeros((M, self.dh.num_days))
-        for ix, d in enumerate(
-            my_round(delta_cooper(self.dh.day_index.dayofyear.values), 1)
-        ):
-            # print('unrolling, delta =', d)
-            slct = self.data_transformed.index == d
-            unrolled[:, ix] = estimate[slct, :]
+        """Expand fitted profiles to daylight bins by calendar date."""
+        rows = self._declination_rows()
+        covered = rows >= 0
+        unrolled = np.full((estimate.shape[1], len(rows)), np.nan)
+        unrolled[:, covered] = estimate[rows[covered]].T
         return unrolled
+
+    def _to_clock(self, unrolled):
+        """Resample covered dates only, leaving entire missing columns as NaN."""
+        daytime = self.dh.boolean_masks.daytime
+        covered = self.daily_coverage
+        if covered.all():
+            return undo_batch_process(unrolled, daytime)
+        result = np.full(daytime.shape, np.nan)
+        result[:, covered] = undo_batch_process(
+            unrolled[:, covered], daytime[:, covered]
+        )
+        return result
+
+    def _shade_annotations(self, threshold):
+        if self.unrolled_shade is None:
+            self._unroll_normalized_shade_loss()
+        detected = self._to_clock(self.unrolled_shade) >= threshold
+        return np.ma.array(
+            detected, mask=np.broadcast_to(~self.daily_coverage, detected.shape)
+        )
 
     def plot_annotated_polar(
         self,
@@ -229,15 +262,12 @@ class ShadeAnalysis:
         t=0.25,
         figsize=(10, 6),
     ):
-        # print('starting')
-        if self.unrolled_shade is None:
-            self._unroll_normalized_shade_loss()
-        unrolled = self.unrolled_shade
-        # print('1')
-        bool_mask = undo_batch_process(unrolled, self.dh.boolean_masks.daytime) >= t
-        # print('2')
-        self.dh.augment_data_frame(bool_mask, "shade_detect")
-        # print('3')
+        """Overlay shade detections on the polar plot for covered clear days.
+
+        Uncovered dates have missing ``shade_detect`` flags in both handler
+        data frames and do not contribute to the polar averages.
+        """
+        self.dh.augment_data_frame(self._shade_annotations(t), "shade_detect")
         fig = self.dh.plot_polar_transform(
             lat=lat,
             lon=lon,
@@ -247,39 +277,32 @@ class ShadeAnalysis:
             alpha=1,
         )
         ax = fig.axes[0]
-        # print('4')
+        detected = self.dh.data_frame[self.dh._flag_key("shade_detect")]
+        clear_days = self.dh.data_frame[self.dh._flag_key("clear-day")]
         pt2 = PolarTransform(
-            self.dh.data_frame["shade_detect"].astype(float),
+            detected.astype(float),
             lat,
             lon,
             tz_offset=tz_offset,
-            boolean_selection=self.dh.data_frame["clear-day"],
+            boolean_selection=clear_days & detected.notna(),
             normalize_data=False,
         )
 
-        # print('5')
         pt2.transform(
             agg_func=np.nanmean,
             elevation_round=elevation_round,
             azimuth_round=azimuth_round,
         )
-        # print('6')
         pt2.transformed_data = pt2.transformed_data.round()
         pt2.transformed_data[np.isclose(pt2.transformed_data, 0)] = np.nan
-        # print('7')
         fig = pt2.plot_transformation(ax=ax, cmap="Set1", alpha=0.40, cbar=False)
         plt.scatter(0, 0, color="red", alpha=0.55, label="detected shade", marker="s")
         plt.legend()
         return fig
 
     def plot_annotated_heatmap(self, t=0.25, figsize=(12, 6)):
-        if self.unrolled_shade is None:
-            self._unroll_normalized_shade_loss()
-        unrolled = self.unrolled_shade
         fig = self.dh.plot_heatmap(matrix="filled", figsize=figsize)
-        annotate = undo_batch_process(unrolled, self.dh.boolean_masks.daytime) >= t
-        annotate = np.asarray(annotate, dtype=float)
-        annotate[annotate == 0] = np.nan
+        annotate = np.where(self._shade_annotations(t).filled(False), 1.0, np.nan)
         with sns.axes_style("white"):
             plt.imshow(annotate, aspect="auto", cmap="Set1", alpha=0.5)
             plt.scatter(0, 0, color="red", alpha=0.45, label="detected shade")

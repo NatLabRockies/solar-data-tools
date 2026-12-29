@@ -4,7 +4,7 @@
 - Review register: public tool
 - Reviewed revision: `e1cd896e6bd86f2fb12bd4c588af4f3a64103e92` (`main` at review time)
 - Branch when this plan was recorded: `cleanup`, at the same revision
-- Last revised: 2026-12-29, SHADE-04 scientific review and closeout
+- Last revised: 2026-12-29, SHADE-05 coverage review and closeout
 - Status: working document. Implementation requires issue-specific authorization.
 
 ## Purpose and authorization
@@ -96,14 +96,16 @@ their recorded verification requirements remain unchanged.
 
 ### Latest completion status (2026-12-29)
 
-**SHADE-04 is closed following scientific review.** The two-line estimator
-correction and six regression tests are in the `cleanup` working tree based
-on `1895ec4`, pending the owner's commit. Section 3 records the findings and
-remaining bias. Section 9 records verification and review scope. SHADE-01,
-QUANT-01 and the remaining native decomposition work stay open.
+**SHADE-05 is closed.** The calendar coverage correction and regression
+tests are in the `cleanup` working tree based on `7399fa4`, pending the
+owner's commit. Section 3 records the boundary convention. Section 9
+records the scientific review, public API finding and verification of the
+revision. SHADE-01, SHADE-03, QUANT-01 and the remaining native
+decomposition work stay open.
 
 | Completed work | Commit | Outcome |
 | --- | --- | --- |
+| SHADE-04 | `7399fa4` | Removed the two clear-sky endpoint equalities and added six regression tests. Section 3 records the remaining estimation bias. |
 | DIL-01 | `1895ec4` | Repeated heatmaps preserve both stored signals and the shared handler matrix. The commit includes regression tests for both grids. |
 | CLEAR-01 | `7a1927f`, `9b50945` | Independent daylight-segment traceback, graded state costs by default, optional binary costs, and updated documentation and demo. |
 | SD-01 annual scalar quantile smoother | `be2cf15` | One native CVXPY Fourier model across solvers. Density, clear-day, and sunrise/sunset callers use the named result. The shift and capacity migrations remain open. |
@@ -3518,38 +3520,40 @@ example (518 days), and 21.60% and 4.00% for the minor example (574 days).
 Neither site has an unshaded reference. These comparisons characterize
 fitted behavior. Physical losses are unknown.
 
-#### SHADE-05 — Reconstruction fails for dates outside the fitted declination range [P1]
+#### SHADE-05 — Reconstruction fails for dates outside the fitted declination range [P1, closed]
 
-- **Locations:** `ShadeAnalysis.transform_data`, `run`, `_unroll_estimate`,
-  `_unroll_normalized_shade_loss`, and `analyze_yearly_energy`.
-- **Finding:** `transform_data` constructs a row for every integer declination
-  between the extremes observed on selected clear days. Both unrolling
-  methods look up the rounded Cooper declination of every calendar date.
-  Outside the fitted range, the lookup returns no rows. Assigning the empty
-  result to a daily column raises a `ValueError` after a successful solve.
-  The annual analysis instead evaluates linear extrapolations beyond the
-  fitted range.
-- **Reproduction:** in the 2022–23 Phoenix unshaded south-facing five-minute
-  control, the fitted rows span $-21^\circ$ through $+22^\circ$. Of 730 dates,
-  568 have a corresponding row and 162 fall outside the range. CLARABEL
-  returned `optimal`, then `run()` failed assigning shape `(0, 256)` to
-  `(256,)`. The same lookup failed with the historical fit at `1895ec4`
-  and the SHADE-04 free-endpoint fit.
-- **Proposed correction, pending owner review:** preserve the calendar and
-  report coverage. Retain fitted rows for internal gaps with no observed
-  clear days. Mark estimates outside the fitted range unavailable and
-  exclude those dates from shade classifications and loss totals. Specify
-  one boundary convention for the rounded daily lookup and continuous
-  annual interpolation, including dates that round to an endpoint from
-  outside the interpolation interval. The proposed default avoids
-  extrapolation. SHADE-01 owns resampling within a supported date and
-  SHADE-04 owns the fitted daylight profiles.
-- **Proposed verification:** exercise the public `run()` path with dates
-  beyond both ends, both endpoints, an internal gap, and complete coverage.
-  Check calendar alignment, unchanged in-range estimates, and consistent
-  availability in heatmap and polar annotations and annual reporting.
-  Verify that unavailable dates contribute neither zero-loss observations
-  nor energy to either side of a reported loss fraction.
+**Original failure.** At both `1895ec4` and `7399fa4`, the five-minute
+Phoenix south control produced an optimal fit. Reconstruction and shade
+annotation then failed on the first date without a matching declination
+row. Assigning an empty `(0, 256)` selection to a `(256,)` column raised
+`ValueError`. The annual energy calculation extrapolated beyond the same
+fitted range.
+
+**Accepted boundary convention, 2026-12-29.** A date is covered when its
+Cooper declination, rounded to the nearest degree as in `transform_data`,
+has a fitted row. This includes rows between observed declinations with
+no clear-day observations of their own. The same rule governs daily
+reconstruction, annotations and annual model values.
+
+- **Daily reconstruction.** `ShadeAnalysis.daily_coverage` returns `None`
+  until all three fitted components are available, then a Boolean mask
+  aligned with `dh.day_index`. The full calendar is preserved. Uncovered
+  dates have all-NaN columns for clear sky, shade, net power and residual.
+  Use the same covered dates for both energy totals in a loss fraction.
+- **Annual energy.** `analyze_yearly_energy` interpolates linearly at the
+  unrounded angle between fitted rows. An angle just outside the grid
+  that rounds to an endpoint receives that endpoint's value. All other
+  out-of-range dates have missing model values. The 365-day index and
+  empirical clear-day series are preserved.
+- **Annotations.** Uncovered dates have no heatmap detections and are
+  excluded from polar averages. `DataHandler.augment_data_frame` preserves
+  masked Boolean flags through clock correction and source-row mapping.
+  In both data frames, missing `shade_detect` flags distinguish unavailable
+  dates from assessed dates with no detected shade.
+
+The SHADE-04 estimator is unchanged. SHADE-01 retains responsibility for
+resampling components and computing fractions within covered dates.
+SHADE-03 retains responsibility for reuse of cached fits.
 
 ### `solardatatools/algorithms/soiling.py`
 
@@ -6643,8 +6647,7 @@ register.
 - **Owner decision.** Following the local study, the owner authorized
   removal of the two clear-sky endpoint equalities and regression coverage
   for four synthetic controls and two measured examples. The scientific
-  review passed and the owner accepted the bounded correction. The owner
-  will commit the changes.
+  review passed and the owner committed the correction in `7399fa4`.
 - **Regression coverage.** All six [shade tests](../tests/solardatatools/test_shade.py)
   failed against the historical formulation and passed with the correction.
   They use CLARABEL on three adjacent declination profiles per case to
@@ -6665,4 +6668,34 @@ register.
 - **Public API review.** On both `1895ec4` and the revised working tree, the
   five-minute south fit succeeded, then `ShadeAnalysis.run()` failed during
   reconstruction on dates outside the fitted range. The other three public
-  runs completed. The pre-existing reconstruction defect is tracked separately.
+  runs completed. SHADE-05 addresses this pre-existing reconstruction defect.
+
+### 2026-12-29 — SHADE-05 closed after review
+
+- **Owner decision.** The owner approved the rounded-declination rule in
+  Section 3 and the regression tests, then accepted the revised correction
+  for commit. The working tree is based on SHADE-04 commit `7399fa4`.
+- **Scientific review passed.** The independent CLARABEL run of the
+  2022–23 Phoenix south control retained all 730 dates. Of 568 covered
+  dates, 28 fell just outside the $-21^\circ$ to $+22^\circ$ interpolation
+  range and rounded to an endpoint. All four estimates were unavailable
+  on the remaining 162 dates. Reconstructed loss was 1.87762%, compared
+  with 1.87761% on the saved daylight grid. Annual interpolation, heatmap
+  and polar checks passed. Each handler data frame contained 46,656 missing
+  shade flags (162 days at 288 samples per day).
+- **Public API review.** Masked daily and subdaily exports passed checks
+  in both clock frames and with MultiIndex columns. The reviewer found one
+  P3 issue. After a failed solve, `daily_coverage` reported seven of nine
+  dates covered because transformation had already assigned the grid.
+  The correction requires all fitted components before reporting coverage.
+  A [deterministic solver failure test](../tests/solardatatools/test_shade_coverage.py)
+  reproduced the finding and passed after the correction.
+- **Implementation checks.** All four Phoenix controls completed through
+  the public pipeline. The east/west and fifteen-minute south runs retained
+  70 and 118 dates respectively in internal gaps. The
+  [clock alignment test](../tests/solardatatools/test_clock_frames.py)
+  checks shifted flags, missing samples and a discarded duplicate source row.
+- **Verification.** The independent review recorded 32 focused tests and
+  245 full-suite tests passing before the P3 revision. The revised checkpoint
+  passed 29 focused tests and 246 full-suite tests. Both full runs skipped
+  one optional Dask test. Ruff lint, formatting and diff checks passed.

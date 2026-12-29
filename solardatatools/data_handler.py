@@ -1170,6 +1170,12 @@ class DataHandler:
         pi = np.divide(measured_energy, clear_energy)
         return pi
 
+    def _flag_key(self, name):
+        """Use the same column key when writing and reading a Boolean flag."""
+        if isinstance(self.data_frame.columns, pd.MultiIndex):
+            return (name,) * self.data_frame.columns.nlevels
+        return name
+
     def augment_data_frame(
         self, boolean_index, column_name, *, input_clock="corrected"
     ):
@@ -1181,7 +1187,8 @@ class DataHandler:
         set. If 2-D, the array should be of size M X N where M is the number
         of measurements each day and N is the number of days.
 
-        :param boolean_index: Length N or size M X N numpy arrays of booleans
+        :param boolean_index: Length N or size M X N numpy array of booleans.
+                              Masked entries are missing in both data frames.
         :param column_name: Name for column
         :param input_clock: Clock frame of a sub-daily mask. The default
                             ``"corrected"`` inverts the applied relative clock
@@ -1199,22 +1206,26 @@ class DataHandler:
         if boolean_index is None:
             print("No mask available for " + column_name)
             return
-        if isinstance(self.data_frame.columns, pd.MultiIndex):
-            num_levels = len(self.data_frame.columns.levels)
-            column_name = tuple([column_name] * num_levels)
+        column_name = self._flag_key(column_name)
         if column_name == self.seq_index_key:
             raise ValueError("The source-row identifier is reserved.")
         rows, days = self.raw_data_matrix.shape
         mask = np.asarray(boolean_index, dtype=bool)
-        if mask.shape == (rows, days):
-            if input_clock == "corrected" and self.time_shifts:
-                mask = self.time_shift_analysis.invert_corrections(mask)
-            flags = mask.ravel(order="F")
-        elif mask.shape == (days,):
-            flags = np.repeat(mask, rows)
-        else:
+        if mask.shape not in ((rows, days), (days,)):
             print("Boolean index shape does not match the data.")
             return
+
+        def align(values):
+            if values.ndim == 1:
+                return np.repeat(values, rows)
+            if input_clock == "corrected" and self.time_shifts:
+                values = self.time_shift_analysis.invert_corrections(values)
+            return values.ravel(order="F")
+
+        flags = align(mask)
+        if np.ma.is_masked(boolean_index):
+            missing = align(np.ma.getmaskarray(boolean_index))
+            flags = pd.arrays.BooleanArray(flags, missing)
         self.data_frame[column_name] = flags
         accepted = self.data_frame[self.seq_index_key].notna()
         source_flags = self.data_frame.loc[accepted].set_index(self.seq_index_key)[
@@ -2535,7 +2546,7 @@ class DataHandler:
                 lat,
                 lon,
                 tz_offset=tz_offset,
-                boolean_selection=self.data_frame["clear-day"],
+                boolean_selection=self.data_frame[self._flag_key("clear-day")],
             )
             self.polar_transform = pt
 
@@ -2552,7 +2563,7 @@ class DataHandler:
                 lat,
                 lon,
                 tz_offset=tz_offset,
-                boolean_selection=self.data_frame["clear-day"],
+                boolean_selection=self.data_frame[self._flag_key("clear-day")],
             )
             self.polar_transform = pt
         has_changed = np.logical_or(
