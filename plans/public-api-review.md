@@ -4,7 +4,7 @@
 - Review register: public tool
 - Reviewed revision: `e1cd896e6bd86f2fb12bd4c588af4f3a64103e92` (`main` at review time)
 - Branch when this plan was recorded: `cleanup`, at the same revision
-- Last revised: 2026-12-29, SHADE-01 reconstruction and annotation closeout
+- Last revised: 2026-12-30, SHADE-03 repeated-fit closeout
 - Status: working document. Implementation requires issue-specific authorization.
 
 ## Purpose and authorization
@@ -94,17 +94,18 @@ tracked within the current cleanup under TIME-02 and QUALITY-02; issue
 SD-07 and its SD-01 cross-reference. Neither is deferred by this section, and
 their recorded verification requirements remain unchanged.
 
-### Latest completion status (2026-12-29)
+### Latest completion status (2026-12-30)
 
-**SHADE-01 is closed.** The reviewed reconstruction, annotation changes and
-regression tests are in the `cleanup` working tree based on `9161dfa`, pending
-the owner's commit. Section 3 records the sampling conventions and scientific
-evidence. Section 9 records the four public-tool findings and their resolution.
-SHADE-02, SHADE-03, QUANT-01 and the remaining native decomposition work
-stay open.
+**SHADE-03 is closed.** Each explicit `ShadeAnalysis.run()` now solves with
+the requested settings. Section 3 derives the zero-shade threshold and
+reports the regularization sweep. Section 9 records both public-tool review
+passes and the resolution of all three findings. SHADE-02, QUANT-01 and
+the remaining native decomposition work stay open.
 
 | Completed work | Commit | Outcome |
 | --- | --- | --- |
+| SHADE-03 | `5cdf434` | Reused the CVXPY formulation across weight changes, validated each fit and added 36 regression cases. |
+| SHADE-01 | `62fcd1d` | Preserved component energy and additivity in clock-time reconstruction and aligned annotation eligibility across plots and exports. |
 | SHADE-05 | `9161dfa` | Preserved the calendar and marked estimates outside the fitted declination range unavailable. |
 | SHADE-04 | `7399fa4` | Removed the two clear-sky endpoint equalities and added six regression tests. Section 3 records the remaining estimation bias. |
 | DIL-01 | `1895ec4` | Repeated heatmaps preserve both stored signals and the shared handler matrix. The commit includes regression tests for both grids. |
@@ -181,6 +182,7 @@ Empirical choices also require validation.
 | LFA accounting — LFA-05 | Carry the agreed observed-only accounting, filled fitting vector, partial-day factors, measured-zero handling, and positivity-based admission with existing quality/outage flags. | Equivalent W/Wh and kW/kWh inputs through the handler to fit masks, totals, and Shapley factors. |
 | Native LFA/Dask — LFA-03/LFA-06/LFA-07, DH-07 | Validate the transferred soiling model, distinguish incomplete numerical screening from no soiling, retain accepted snapshots, and remove the Dask duration gate. | Short-record and failed-candidate/refinement cases through direct LFA and per-key Dask reports. |
 | Shading — SHADE-01 | Closed after scientific and public-tool review. | Shared linear reconstruction preserves component energy and additivity. Heatmap, export and polar tests distinguish unassessed samples from negative detections. |
+| Shading — SHADE-03 | Closed in `5cdf434` after public-tool review. | Repeated fits agree with fresh fits across weight changes and satisfy the analytical zero-shade condition. Failed refits invalidate earlier results. |
 | Profiling — PROF-01/PROF-02/PROF-03 | Specify Fourier details and physical constraints, migrate the threshold solver, and separate daily-envelope from sample-incidence eligibility. | Default study path on the base install; direct and `estimate_all` orientation calls agree on masks without persistent mutation. |
 | Native quantiles/saved models — PKG-03, QA-02 | Record independent fitting, rearrangement, interaction bases, coefficient evaluation, signed-time behavior, and the agreed retraining migration for legacy artifacts. | Unsorted levels and evaluation before/after the training origin in both consumers; installed-wheel save/load/predict. |
 | Anomaly classifiers — OUT-02 | Apply the agreed configured-round XGBoost fit without early stopping; retain classifier validation data for scoring. | Every supported classifier's public fit path, with base-install and anomaly-extra coverage. |
@@ -2019,7 +2021,8 @@ with no usable candidate is a numerical failure, not a no-change finding.
   warning, as well as nonfinite or infeasible returned values that must be
   rejected. Verify that the accepted status and numerical diagnostics survive
   extraction and reporting without being replaced by an unqualified success.
-  Coordinate with CLIP-01, SHADE-03, and QA-04.
+  Coordinate with CLIP-01 and QA-04. SHADE-03 records the completed
+  weight-update and result-lifetime checks for shade analysis.
 - **References:** [CVXPY DPP](https://www.cvxpy.org/tutorial/dpp/index.html),
   [CVXPY warm starts](https://www.cvxpy.org/tutorial/solvers/index.html#warm-start).
 
@@ -3439,21 +3442,72 @@ General calibration and strongly truncated profiles remain open.
   loading produces unchanged class parameters. Any performance measurements are
   separate proposed work, not existing evidence.
 
-#### SHADE-03 — Repeated runs ignore changed model settings [P2]
+#### SHADE-03 — Repeated runs ignore changed model settings [P2, closed]
 
-- **Location:** `run`, approximately lines 81–89; `has_run`, approximately
-  lines 57–66.
-- **Finding:** after the first run, `has_run` skips both construction and solving.
-  New weights and other model settings therefore do not affect the returned
-  components. The name `osd_problem` is historical: this implementation already
-  builds a native CVXPY problem.
-- **Proposed correction:** update parameters and solve for changes supported by
-  the cached structure; rebuild for changes to grid, basis, dimensions, or other
-  structural choices. Extract results only after validating the new solve. Use
-  naming that reflects the retained native implementation.
-- **Proposed verification:** repeated runs with changed weights agree with fresh
-  instances, and structural changes trigger reconstruction. Coordinate with
-  SD-06; merely retaining a problem object is not a complete re-solve mechanism.
+**Disposition, 2026-12-30.** At `62fcd1d`, `ShadeAnalysis.run()` skipped
+construction and solving once `has_run` was true. A sweep on one instance
+could therefore report the first fit at every weight, giving false evidence
+of insensitivity to regularization. On the March regression fixture, raising
+$w_4$ from 0.3 to 2 left peak shade at 0.00934 of capacity. A fresh fit at
+$w_4=2$ gave $1.26\times10^{-12}$. Commit `5cdf434` corrects repeated fits
+without changing the estimator or the SHADE-01 reconstruction.
+Earlier sweeps that reused one instance need to be rerun. The SHADE-04
+endpoint comparisons used fresh instances and avoid this defect.
+
+**Analytical zero-shade check.** On observed bins the model requires
+$y=c-s+r$, with shade $s\geq0$ and signed residual $r$. For any feasible
+fit, replacing $(r,s)$ by $(r-s,0)$ preserves that equality and all
+clear-sky constraints. The residual loss
+$\rho(u)=0.5|u|+0.45u$ has minimum slope $-0.05$, so
+$\rho(r-s)-\rho(r)\leq0.05s$ entrywise. Write $\phi_3(s)$ for the sum
+of squared second differences of shade along both axes. For nonnegative
+weights, the change in the full objective satisfies
+
+$$
+J(r-s,c,0)-J(r,c,s)
+\leq (0.05w_1-w_4)\sum_{i,j}s_{ij}-w_3\phi_3(s).
+$$
+
+Thus **every optimum has zero shade when $w_4>0.05w_1$**. Any nonzero
+shade would admit a strict improvement. At $w_1=20$ the sufficient
+condition is $w_4>1$. The bound alone does not force zero shade at equality
+or predict a positive loss below the threshold.
+
+**Synthetic sweep.** Using the five-minute Phoenix morning-obstruction
+inputs from `studies/shade-04/`, one analysis instance and one CVXPY
+problem, CLARABEL returned `optimal` on all three calls with
+$(w_1,w_2,w_3)=(20,1,500)$. Loss is total reconstructed shade energy
+divided by total reconstructed clear-sky energy over all 730 covered dates.
+
+| Call | $w_4$ | Estimated loss | Maximum constraint violation in normalized units |
+| --- | ---: | ---: | ---: |
+| Initial fit | 0.3 | 3.510683% | $5.40\times10^{-9}$ |
+| Above the zero-shade threshold | 2 | 0.00000025% | $6.18\times10^{-8}$ |
+| Return to the initial weights | 0.3 | 3.510683% | $5.40\times10^{-9}$ |
+
+The final shade array matched the first exactly. SHADE-04 reports 3.52%
+on the 568 dates shared across four systems. This sweep tests sensitivity
+to the requested weights and recovery of the original fit. The remaining
+calibration bias documented under SHADE-04 is unresolved.
+
+**Repeated-fit contract.** The [implementation](../solardatatools/algorithms/shade.py)
+refreshes the data, masks and capacity normalization on every call. Four
+nonnegative CVXPY parameters allow reuse under disciplined parametrized
+programming (DPP). Fixing the spectral scaling matrix for each basis and
+omitting its zero rows preserves the squared norm. Changes to transformed
+observations, their support, grid, basis or spectrum rebuild the problem.
+Each call uses the requested solver with warm starts disabled. The historical
+`osd_problem` attribute holds the live problem. Previously returned component
+and estimate arrays retain their values.
+
+**Acceptance.** `has_run` becomes true only after validation and reconstruction.
+The solver status must be `optimal` or `optimal_inaccurate`, with finite
+objective and variable values. The maximum constraint violation must be at
+most $10^{-6}\max(1,\max_{i,j}|y_{ij}|)$, where the inner maximum uses
+observed, capacity-normalized power. An accepted `optimal_inaccurate` result
+retains its status and carries a warning. A failed attempt clears the estimates
+and annual report. Annual reporting then requires an explicit successful
+retry. Section 9 records the additional public-tool checks.
 
 #### SHADE-04 — Apparent shade on unshaded PV systems [P1, closed]
 
@@ -3562,8 +3616,8 @@ reconstruction, annotations and annual model values.
   dates from assessed dates with no detected shade.
 
 SHADE-01 specifies component resampling and fraction eligibility within
-covered dates. The SHADE-04 estimator is unchanged. Reuse of cached fits
-remains open under SHADE-03.
+covered dates. The SHADE-04 estimator is unchanged. SHADE-03 specifies
+how each refit refreshes coverage and invalidates previous results.
 
 ### `solardatatools/algorithms/soiling.py`
 
@@ -4694,8 +4748,9 @@ tests, installations, or experiments.
   - Verify constant-reference endpoint checks and bounded weight extension for
     capacity and time shifts, including reference-error provenance and failure
     outcomes, as specified in CAP-02/SHIFT-01.
-  - Include the short-record soiling baseline case and repeated clipping/shading
-    fits. Review representative structural ambiguities at the component level,
+  - Include the short-record soiling baseline case and repeated clipping
+    fits. SHADE-03 covers repeated shading fits. Review representative
+    structural ambiguities at the component level,
     including the actual time corrections and capacity labels produced.
   - Verify the degradation conversion, chosen chord estimand, reporting interval,
     and nonlinear fixed-rate/tail policies in LFA-01, LFA-08, and LFA-09. Use
@@ -6716,8 +6771,8 @@ register.
 
 **Owner decision.** The owner approved the midpoint-cut map and annotation
 eligibility work, then selected equal-width overlap for upsampling after
-the first public-tool review. The reviewed changes are based on `9161dfa`
-and await the owner's commit. SHADE-03 remains separate.
+the first public-tool review. Commit `62fcd1d` contains the reviewed
+changes based on `9161dfa`. SHADE-03 covers repeated fits separately.
 
 **Scientific review passed for downsampling.** The independent reviewer
 constructed the overlap matrices in integer coordinates and reproduced the
@@ -6755,3 +6810,38 @@ cover empty daylight masks, heatmaps, data-frame export and polar bins.
 Both the implementation and independent review runs passed 265 tests with
 one skip for unavailable Dask. Ruff lint, formatting and `git diff --check`
 passed. The four source and test files match the final reviewed hashes.
+
+### 2026-12-30 — SHADE-03 closed after public-tool review
+
+**Owner decision.** The owner approved a reusable parameterized formulation
+and regression tests, including the analytical zero-shade case in Section 3.
+Commit `5cdf434` on `cleanup` contains the two reviewed files. Their SHA-256
+hashes match the clean review against `62fcd1d`.
+
+**First public-tool review.** The independent reviewer reproduced the
+original objective and compared four weight configurations. The largest
+absolute discrepancy in fitted shade was $8.3\times10^{-15}$. The reviewer
+confirmed DPP compliance, problem reuse, the zero-shade threshold, recovery
+of the initial fit and preservation of earlier arrays. The suite passed
+291 tests with one optional Dask skip. Three P2 findings remained.
+
+| Finding | Resolution and independent verification |
+| --- | --- |
+| Stale exported detections | On the March fixture, 252 detections persisted in both handler data frames after a refit with zero detections and a subsequent failed solve. A refit by the last exporter now marks its flags missing until the next explicit export. Checks covered successful and failed refits, flat and MultiIndex columns and two analyses sharing a handler. |
+| Annual report mixed inputs from different fits | Replacing the matrix reduced mean empirical energy from 7.086 to 0.709 kWh while modeled energy stayed at 7.085 kWh. The accepted fit now retains clear-day totals indexed by day of year and the sampling interval. The reviewer verified alignment on a two-year record and with a supplied matrix. |
+| Invalid apparent capacity | A NaN capacity produced a nominally successful fit with entirely nonfinite clear-sky values. A negative capacity produced negative clear-sky power. Construction and refitting now require a finite, strictly positive scalar. The reviewer verified rejection and recovery on a valid retry. |
+
+**Final public-tool review passed with no findings.** The reviewer
+independently retested all three corrections. CLARABEL and OSQP refits
+matched fresh instances. An SCS result exceeded the feasibility tolerance
+and was rejected. A subsequent CLARABEL fit succeeded. The implementation
+checks also covered switching between MOSEK and CLARABEL. MOSEK was
+unavailable in the independent review environment.
+
+**Verification.** The [36 regression cases](../tests/solardatatools/test_shade_refit.py)
+cover all four weights, structural and input changes, result lifetime,
+annual reporting, detection exports, validation and recovery. Both final
+suite runs passed 301 tests with one skip for unavailable Dask. The reviewer
+promoted runtime warnings to errors. Ruff lint, formatting and
+`git diff --check` passed. SHADE-02 corpus loading and the broader SD-06
+work remain separate.
