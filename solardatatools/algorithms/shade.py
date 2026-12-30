@@ -6,6 +6,8 @@ This module is for analyzing shade losses in unlabeled power data
 
 # ruff: noqa: E731
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import cvxpy as cvx
@@ -15,6 +17,7 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 from pathlib import Path
 
+from solardatatools._decomposition_utils import _FEASIBILITY_TOLERANCE
 from solardatatools.polar_transform import PolarTransform
 
 
@@ -33,16 +36,89 @@ DATA_CORPUS = pd.read_csv(
 )
 
 
+def _shade_basis(mu, lambd, q_mat):
+    return (
+        np.asarray(MU if mu is None else mu, dtype=float),
+        np.asarray(LAMBDr if lambd is None else lambd, dtype=float),
+        np.asarray(Qr if q_mat is None else q_mat, dtype=float),
+    )
+
+
+def _weight_value(name, weight):
+    if isinstance(weight, cvx.Parameter):
+        weight = weight.value
+    value = np.asarray(weight)
+    if (
+        value.ndim
+        or value.dtype.kind not in "iuf"
+        or not np.isfinite(value)
+        or value < 0
+    ):
+        raise ValueError(f"{name} must be a finite nonnegative scalar.")
+    return float(value)
+
+
+def _capacity_scale(capacity):
+    value = np.asarray(capacity)
+    if (
+        value.ndim
+        or value.dtype.kind not in "iuf"
+        or not np.isfinite(value)
+        or value <= 0
+    ):
+        raise ValueError("capacity_estimate must be a finite positive scalar.")
+    return 1.0 / float(value)
+
+
+def _validate_shade_fit(problem, observations):
+    """Check feasibility in capacity-normalized units before reconstruction."""
+    if problem.status not in (cvx.OPTIMAL, cvx.OPTIMAL_INACCURATE):
+        raise cvx.error.SolverError(f"Shade solve returned {problem.status}.")
+    if problem.value is None or not np.isfinite(problem.value):
+        raise cvx.error.SolverError("Shade solve returned a nonfinite objective.")
+    for variable in problem.variables():
+        if variable.value is None or not np.isfinite(variable.value).all():
+            raise cvx.error.SolverError(
+                f"Missing or nonfinite {variable.name()} values."
+            )
+
+    # All constraints are in normalized power units. Allow one part per
+    # million of capacity or the largest observation, whichever is larger.
+    tolerance = _FEASIBILITY_TOLERANCE * max(1.0, np.nanmax(np.abs(observations)))
+    violation = np.max([np.max(c.violation()) for c in problem.constraints])
+    if not np.isfinite(violation) or violation > tolerance:
+        raise cvx.error.SolverError(
+            f"Shade constraint violation {violation:.3g} exceeds {tolerance:.3g}."
+        )
+    if problem.status == cvx.OPTIMAL_INACCURATE:
+        warnings.warn("Shade solve returned optimal_inaccurate.", stacklevel=3)
+
+
 class ShadeAnalysis:
     def __init__(self, data_handler, matrix=None):
         self.dh = data_handler
-        if matrix is None:
-            self.data = self.dh.filled_data_matrix
-        else:
-            self.data = matrix
+        self._matrix = matrix
+        self.scale_factor = _capacity_scale(self.dh.capacity_estimate)
+        self._export_token = object()
+        self._exported_key = None
+        self._pt1 = None
         self.data_normalized = None
         self.data_transformed = None
         self.osd_problem = None
+        self._problem_key = None
+        self._run_attempted = False
+        self._clear_results()
+
+    @property
+    def data(self):
+        """Use the handler's current filled matrix unless one was supplied."""
+        return self.dh.filled_data_matrix if self._matrix is None else self._matrix
+
+    @data.setter
+    def data(self, matrix):
+        self._matrix = matrix
+
+    def _clear_results(self):
         self.residual_component = None
         self.clear_sky_component = None
         self.shade_component = None
@@ -51,19 +127,21 @@ class ShadeAnalysis:
         self.shade_estimate = None
         self.power_estimate = None
         self.year_analysis_df = None
-        self.scale_factor = 1 / self.dh.capacity_estimate
-        self._pt1 = None
+        self._clear_day_totals = None
+        self._fit_sampling = None
+        # Multiple analyses can export to the same handler. Only the last
+        # writer owns the flags, and a new fit has no detection threshold yet.
+        if getattr(self.dh, "_shade_export_owner", None) is self._export_token:
+            key = self._exported_key
+            for frame in (self.dh.data_frame, self.dh.data_frame_raw):
+                if frame is not None and key in frame:
+                    frame[key] = pd.Series(pd.NA, index=frame.index, dtype="boolean")
+            self.dh._shade_export_owner = None
 
     @property
     def has_run(self):
-        state = np.all(
-            [
-                self.data_normalized is not None,
-                self.data_transformed is not None,
-                self.osd_problem is not None,
-            ]
-        )
-        return state
+        """Whether the latest run produced a validated, reconstructed fit."""
+        return self.power_estimate is not None
 
     def _declination_rows(self, angles=None):
         # The fitted grid includes internal gaps in the clear-day observations.
@@ -126,6 +204,19 @@ class ShadeAnalysis:
     ):
         """Fit shade profiles and reconstruct estimates on the full calendar.
 
+        Each call solves with the supplied finite nonnegative weights and
+        solver, refreshing the observations from the current data and masks.
+        Weight changes reuse the CVXPY problem. Changes to the transformed
+        observations, grid, basis or spectrum rebuild it. A new run clears
+        the previous estimates and yearly report, even if the solve fails.
+        Component and estimate arrays are independent snapshots. The
+        historical attribute ``osd_problem`` holds the live CVXPY problem.
+
+        Accepted fits have finite values and satisfy the constraints within
+        1e-6 times the larger of capacity and peak absolute observed power.
+        A feasible ``optimal_inaccurate`` result retains its status and raises
+        a warning.
+
         A date is covered when its rounded Cooper declination has a fitted
         row, including rows between observed clear-day declinations. Use
         ``reconstruction_coverage`` to select the same dates for shade and
@@ -133,39 +224,92 @@ class ShadeAnalysis:
         Each component uses the same overlap map, with midpoint cuts for
         downsampling and equal-width intervals for upsampling.
         """
-        if not self.has_run:
-            dn, dt = self.transform_data(power)
-            self.data_normalized = dn
-            self.data_transformed = dt
-            self.osd_problem = self.make_osd_problem(
-                w1=w1, w2=w2, w3=w3, w4=w4, mu=mu, lambd=lambd, q_mat=q_mat
-            )
-            self.osd_problem.solve(solver=solver, verbose=verbose)
-        variable_dict = {v.name(): v for v in self.osd_problem.variables()}
-        self.clear_sky_component = variable_dict["clear-sky"].value / self.scale_factor
-        self.shade_component = variable_dict["shade"].value / self.scale_factor
-        self.residual_component = variable_dict["residual"].value / self.scale_factor
+        problem, old_key = self.osd_problem, self._problem_key
+        self._run_attempted = True
+        self._clear_results()
+        self.osd_problem = self._problem_key = None
+        self.data_normalized = self.data_transformed = None
+        self.scale_factor = _capacity_scale(self.dh.capacity_estimate)
+        self.data_normalized, self.data_transformed = self.transform_data(power)
+        grid = self.data_transformed
+        mu, lambd, q_mat = _shade_basis(mu, lambd, q_mat)
+
+        # Snapshot the constants, including gaps and row labels. Callers can
+        # edit the handler, basis arrays or public data frames in place.
+        constants = (
+            grid.index.values,
+            grid.columns.values,
+            grid.values,
+            mu,
+            lambd,
+            q_mat,
+        )
+        key = tuple((a.shape, a.tobytes()) for a in constants)
+        if problem is None or key != old_key:
+            problem = self.make_osd_problem(mu=mu, lambd=lambd, q_mat=q_mat)
+            # A new problem can expose diagnostics even when the solve raises.
+            # Keep a reused problem's previous status private until it returns.
+            self.osd_problem = problem
+        else:
+            # A previous solution must never pass validation for a new run.
+            for variable in problem.variables():
+                variable.value = None
+        for name, weight in dict(w1=w1, w2=w2, w3=w3, w4=w4).items():
+            problem.param_dict[name].value = _weight_value(name, weight)
+
+        # Retain the DPP compilation cache without carrying solver state or
+        # settings between independent points in a regularization sweep.
+        problem.solve(solver=solver, verbose=verbose, warm_start=False)
+        self.osd_problem = problem
+        _validate_shade_fit(problem, grid.values)
+        try:
+            self._reconstruct(problem.var_dict)
+        except Exception:
+            self._clear_results()
+            raise
+        self._problem_key = key
+
+    def _reconstruct(self, variables):
+        # Retain only the daily observations needed by the annual report.
+        clear = self.dh.daily_flags.clear
+        self._clear_day_totals = pd.Series(
+            np.sum(self.data, axis=0)[clear],
+            index=self.dh.day_index.dayofyear[clear],
+            name="empirical",
+        )
+        self._fit_sampling = self.dh.data_sampling
+        self.clear_sky_component = variables["clear-sky"].value / self.scale_factor
+        self.shade_component = variables["shade"].value / self.scale_factor
+        self.residual_component = variables["residual"].value / self.scale_factor
         self.clear_sky_estimate = self._to_clock(
             self._unroll_estimate(self.clear_sky_component)
         )
         self.shade_estimate = self._to_clock(
             self._unroll_estimate(self.shade_component)
         )
-        self.power_estimate = self.clear_sky_estimate - self.shade_estimate
         self.residual_estimate = self._to_clock(
             self._unroll_estimate(self.residual_component)
         )
+        self.power_estimate = self.clear_sky_estimate - self.shade_estimate
 
     def analyze_yearly_energy(self):
         """Interpolate daily energy within the fitted range of declinations.
 
         Dates rounding to a terminal row retain its value beyond the last
         interpolation point. Other out-of-range dates have NaN model values.
+        Empirical totals, dates and sampling refer to the accepted fit.
+        With no prior fit attempt, this method runs the default fit.
+        After a failed fit, rerun with the desired settings before computing
+        annual energy.
         """
         if not self.has_run:
+            if self._run_attempted:
+                raise RuntimeError(
+                    "Run shade analysis successfully before reporting energy."
+                )
             self.run()
 
-        scale = self.dh.data_sampling / 60
+        scale = self._fit_sampling / 60
         days = np.arange(1, 366)
         angles = delta_cooper(days)
         covered = self._declination_rows(angles) >= 0
@@ -179,13 +323,7 @@ class ShadeAnalysis:
             energy[covered] = np.interp(angles[covered], grid[order], totals[order])
             return energy
 
-        avg_energy = pd.DataFrame(
-            data=np.sum(self.data, axis=0), index=self.dh.day_index
-        )
-        avg_energy["doy"] = avg_energy.index.day_of_year
-        avg_energy = avg_energy.loc[self.dh.daily_flags.clear]
-        avg_energy = avg_energy.groupby("doy").mean() * scale
-        avg_energy.columns = ["empirical"]
+        avg_energy = self._clear_day_totals.groupby(level=0).mean() * scale
         sl = daily_energy(self.shade_component)
         cs = daily_energy(self.clear_sky_component)
         self.year_analysis_df = pd.DataFrame(
@@ -319,10 +457,14 @@ class ShadeAnalysis:
         averages. Other samples have missing ``shade_detect`` flags in both
         handler data frames. The detection threshold ``t`` is inclusive.
         A bin can have a shade detection even if measured power is missing.
+        A refit by the exporting analysis marks its flags missing until the
+        next explicit export.
         """
         self.dh.augment_data_frame(self._shade_annotations(t), "shade_detect")
+        self._exported_key = self.dh._flag_key("shade_detect")
+        self.dh._shade_export_owner = self._export_token
         self.dh.augment_data_frame(self.dh.daily_flags.clear, "clear-day")
-        detected = self.dh.data_frame[self.dh._flag_key("shade_detect")]
+        detected = self.dh.data_frame[self._exported_key]
         clear_days = self.dh.data_frame[self.dh._flag_key("clear-day")]
         power = self.dh.data_frame[self.dh.use_column]
         polar = PolarTransform(
@@ -438,42 +580,47 @@ class ShadeAnalysis:
     def make_osd_problem(
         self, w1=20, w2=1e0, w3=5e2, w4=3e-1, mu=None, lambd=None, q_mat=None
     ):
-        if mu is None:
-            mu = MU
-        if lambd is None:
-            lambd = LAMBDr
-        if q_mat is None:
-            q_mat = Qr
-        rank = q_mat.shape[1]
+        """Build the native CVXPY problem with four reusable penalty weights."""
         y = self.data_transformed.values
+        mu, lambd, q_mat = _shade_basis(mu, lambd, q_mat)
+        if (
+            (mu.size != 1 and mu.shape not in ((y.shape[1],), (1, y.shape[1])))
+            or lambd.ndim != 1
+            or q_mat.shape != (y.shape[1], lambd.size)
+        ):
+            raise ValueError(
+                "The clear-sky basis must match the daylight grid and spectrum."
+            )
+        if not all(np.isfinite(a).all() for a in (mu, lambd, q_mat)) or np.any(
+            lambd <= 0
+        ):
+            raise ValueError(
+                "The clear-sky basis must be finite with positive eigenvalues."
+            )
+
+        def parameter(name, weight):
+            if isinstance(weight, cvx.Parameter):
+                return weight
+            return cvx.Parameter(
+                name=name, nonneg=True, value=_weight_value(name, weight)
+            )
+
+        w1 = parameter("w1", w1)
+        w2 = parameter("w2", w2)
+        w3 = parameter("w3", w3)
+        w4 = parameter("w4", w4)
         use_set = ~np.isnan(y)
         x1 = cvx.Variable(y.shape, name="residual")
         x2 = cvx.Variable(y.shape, name="clear-sky")
         x3 = cvx.Variable(y.shape, name="shade")
         t = 0.95
 
-        # z2 = cvx.Variable((y.shape[0], BASIS.shape[0]), name='clear-sky-basis')
-        z2 = cvx.Variable((rank, y.shape[0]), name="clear-sky-basis")
-        M = cvx.Parameter(
-            (y.shape[1], rank),
-            value=np.block(
-                [
-                    [np.diag(np.sqrt(np.divide(1.0, lambd)))],
-                    [np.zeros((y.shape[1] - rank, rank))],
-                ]
-            ),
-        )
-
-        # phi1 = cvx.sum_squares(x1)
+        z2 = cvx.Variable((lambd.size, y.shape[0]), name="clear-sky-basis")
+        # A fixed whitening matrix keeps w2 * phi2 DPP. Padding the matrix
+        # with zero rows leaves the squared norm unchanged.
+        M = np.diag(1 / np.sqrt(lambd))
         phi1 = cvx.sum(0.5 * cvx.abs(x1) + (t - 0.5) * x1)
-        #### Original formulation based on smoothness
-        # phi2 = cvx.sum_squares(cvx.diff(x2, k=2, axis=1))
-        #### Simple basis constraint formulation---incorrect because it
-        # doesn't include the power spectrum
-        # phi2 = cvx.sum_squares(z2 @ BASIS - x2)
-        #### Truncated covariance matrix class
         phi2 = 0.5 * cvx.sum_squares(M @ z2)
-        #### add smoothness along vertical axis
         phi2 += 1e3 * cvx.sum_squares(cvx.diff(x2, k=2, axis=0))
 
         phi3 = cvx.sum_squares(cvx.diff(x3, k=2, axis=0)) + cvx.sum_squares(
@@ -485,8 +632,7 @@ class ShadeAnalysis:
             y[use_set] == (x1 + x2 - x3)[use_set],
             x2 >= 0,
             cvx.diff(x2, k=2, axis=0) <= 0,
-            # cvx.diff(x2, k=4, axis=1) <= 0,
-            x2 - np.tile(mu, (y.shape[0], 1)) == (q_mat @ z2).T,
+            x2 - np.tile(mu, (y.shape[0], 1)) == (q_mat.copy() @ z2).T,
             x3 >= 0,
         ]
 
