@@ -4,7 +4,7 @@
 - Review register: public tool
 - Reviewed revision: `e1cd896e6bd86f2fb12bd4c588af4f3a64103e92` (`main` at review time)
 - Branch when this plan was recorded: `cleanup`, at the same revision
-- Last revised: 2026-12-30, QUANT-01 completion, three-level triage and consolidated Level 1 work package
+- Last revised: 2026-12-30, Level 1 completion, DASK-01 closure and proposed Level 2 sequence
 - Status: working document. Implementation requires issue-specific authorization.
 
 ## Purpose and authorization
@@ -96,13 +96,20 @@ their recorded verification requirements remain unchanged.
 
 ### Latest completion status (2026-12-30)
 
-**QUANT-01 is closed** in `054e2ef`. All five SHADE issues are also closed.
-The [three-level triage](#three-level-triage) covers the 49 remaining items.
-The [consolidated Level 1 work package](#consolidated-level-1-work-package)
-is planned and awaits implementation authorization.
+**37 of 75 issues are closed (49.3%).** Commit `34234c7` completed all ten
+[Level 1 corrections](#consolidated-level-1-work-package). DASK-01 closed
+separately after verification of the existing forwarding behavior. The
+[three-level triage](#three-level-triage) covers the 38 remaining issues.
+
+The next proposed package covers [outage detection](#next-consolidated-work-package)
+in the order **OUT-02 → OUT-06 → OUT-05**. Implementation awaits separate
+authorization. The [Level 2 sequence](#proposed-level-2-sequence) identifies
+which later packages need owner decisions or coordination with Level 3.
 
 | Completed work | Commit | Outcome |
 | --- | --- | --- |
+| Level 1 | `34234c7` | Ten corrections across solar diagnostics, outage prediction, Dask resource ownership, S3 enumeration and packaging. All passed independent public-tool review. |
+| DASK-01 | `5c1808a` | Verified DH-07's forwarding of defaults and caller overrides through the delayed graph. No additional code change. |
 | QUANT-01 | `054e2ef` | Quantile and observation heatmaps use the selected grid's sample count and initial bin. Six regression cases cover both grids. |
 | SHADE-02 | `63d0608` | Deferred the corpus read until first use. Median import time fell from 2.56 to 1.75 s and peak memory from 428 to 255 MiB locally. |
 | SHADE-03 | `5cdf434` | Reused the CVXPY formulation across weight changes, validated each fit and added 36 regression cases. |
@@ -159,75 +166,78 @@ Section 9 retains earlier pipeline, grid, and CI completions.
 
 ### Three-level triage
 
-At `054e2ef`, 26 of 75 issues are complete. The count excludes the superseded
-SD-02 repair, includes QA-01 in the completed work under CI-01, and keeps
-SD-01 and SD-07 open for their remaining work. The levels describe the work
-and review needed to close an issue. P1 and P2 continue to describe severity
-independently.
+At `34234c7`, the 37 completed issues include the 26 closed at `054e2ef`,
+ten Level 1 corrections and one Level 2 verification (DASK-01). The count
+excludes the superseded SD-02 repair, includes QA-01 in the work under CI-01,
+and keeps SD-01 and SD-07 open for their remaining work. Levels describe
+the work and review needed for closure. P1 and P2 describe severity.
 
 | Level | Work | Review | Open issues |
 | --- | --- | --- | ---: |
-| 1 | Straightforward correctness fixes with known expected results | Public tool | 10 |
-| 2 | Substantial engineering with established requirements | Public tool, with mathematical verification where applicable | 22 |
+| 1 | Straightforward correctness fixes with known expected results | Public tool | 0 |
+| 2 | Substantial engineering with established requirements | Public tool, with mathematical verification where applicable | 21 |
 | 3 | Scientific inquiry, model formulation or validation | Scientific and public tool | 17 |
 
-| Code location | Level 1 | Level 2 | Level 3 |
-| --- | --- | --- | --- |
-| Core data handling and plotting | DH-05, DH-06 | — | — |
-| Signal decompositions | — | SD-05, SD-06, SD-07 | SD-01, SD-03, SD-04 |
-| Capacity, clipping, sunrise/sunset and time shifts | CAP-01, SUN-01 | — | CAP-02, CLIP-02, SHIFT-01 |
-| Loss-factor analysis | — | LFA-01, LFA-02, LFA-03, LFA-04, LFA-05, LFA-07, LFA-08, LFA-10 | LFA-06, LFA-09 |
-| Standalone soiling retirement | — | — | SOIL-01, SOIL-02, SOIL-03, SOIL-04 |
-| Anomaly detection | OUT-01, OUT-03, OUT-04 | OUT-02, OUT-05, OUT-06 | — |
-| PV system profiling | — | — | PROF-01, PROF-02, PROF-03 |
-| Dask and data plugs | DASK-02, S3-02 | DASK-01, S3-01 | — |
-| Dependencies, distribution and licensing | PKG-02 | PKG-01, LICENSE-01 | PKG-03 |
-| CI, verification and documentation | — | CI-02, CI-03, QA-02, QA-03 | QA-04 |
+| Code location | Open Level 2 issues | Open Level 3 issues |
+| --- | --- | --- |
+| Signal decompositions | SD-05, SD-06, SD-07 | SD-01, SD-03, SD-04 |
+| Capacity, clipping and time shifts | — | CAP-02, CLIP-02, SHIFT-01 |
+| Loss-factor analysis | LFA-01, LFA-02, LFA-03, LFA-04, LFA-05, LFA-07, LFA-08, LFA-10 | LFA-06, LFA-09 |
+| Standalone soiling retirement | — | SOIL-01, SOIL-02, SOIL-03, SOIL-04 |
+| Anomaly detection | OUT-02, OUT-06, OUT-05 | — |
+| PV system profiling | — | PROF-01, PROF-02, PROF-03 |
+| Dask and data plugs | S3-01 | — |
+| Dependencies, distribution and licensing | PKG-01, LICENSE-01 | PKG-03 |
+| CI, verification and documentation | CI-02, CI-03, QA-02, QA-03 | QA-04 |
 
-Coordinate Level 2 and Level 3 work according to their dependencies. For
-example, LFA-01 and LFA-08 specify rate calculations for a given trend,
-while LFA-09 changes the fitted trend itself. Address SOIL-01 through SOIL-04
-together when retiring the standalone algorithm and validating its replacement
-under LFA-06. The four IDs preserve the original findings.
+### Proposed Level 2 sequence
+
+The order below groups the 21 open Level 2 issues by their dependencies.
+Each package requires separate direction. Where indicated, plan a single
+build–review loop with sequential checkpoints and a combined review. Reserve
+model changes and unresolved public contracts for owner review. Interleave
+Level 3 work where a model decision affects the associated engineering.
+
+| Order | Issues | Scope and review |
+| --- | --- | --- |
+| 1 | OUT-02 → OUT-06 → OUT-05 | One [consolidated outage package](#next-consolidated-work-package) with sequential public-tool reviews and an integrated fit and prediction check. |
+| 2 | PKG-01, LICENSE-01 | Agree on the Python and NumPy 2.x support matrix, including the Dask extra. Then use one loop for compatibility fixes, provenance and notice verification, and inspection of the source distribution and wheel. |
+| 3 | S3-01 | Agree on CSV columns, timestamp parsing and timezone handling with the owner. Then use one loop for both loaders and migration from the Cassandra-specific paths. |
+| 4 | CI-02 | Review compatibility jobs and required-check behavior with the owner after the optional dependency contracts are settled. Coordinate licensed-solver comparisons with QA-04. |
+| 5 | CI-03 | Review release revision, artifact and image identity separately with the owner before the next release using this path. Verify without publishing. |
+| 6 | LFA-01, LFA-08 | One mathematically reviewed package for annual-rate conversion and both summaries of a supplied fitted trend. Coordinate the reporting span with LFA-05 and nonlinear fitting with LFA-09. |
+| 7 | LFA-05 | Review the handler-to-LFA interface and Shapley accounting with the owner. Verify observation coverage, filled fitting energy, observed production and attribution together. |
+| 8 | SD-05, SD-06, SD-07 | Review each native model migration with the owner. Extend the existing CVXPY implementations as needed, checking objective scaling, reusable solves and sparse compilation alongside the corresponding Level 3 model work. |
+| 9 | LFA-03, LFA-04, LFA-10, LFA-02 | Once the native formulation and result interface are settled, review configuration, final-fit state, sampling limits and sensitivity reporting in one loop. Avoid rebuilding the sampler around the retiring `gfosd` implementation. |
+| 10 | LFA-07 | Design repeated solves with LFA-06 and SD-06. Review equivalence to fresh builds with the owner before measuring time and memory on the completed sampling path. |
+| Throughout | QA-02, QA-03 | Add installed-package checks, regression evidence and documentation with each relevant package. Audit remaining gaps at the end, including native saved-model and profiler behavior. |
+
+Address SOIL-01 through SOIL-04 together when retiring standalone soiling
+and validating its replacement under LFA-06. Keep all four issue IDs for
+the original findings.
 
 ### Consolidated Level 1 work package
 
-**Planning decision, 2026-12-30.** Once separately authorized, use one
-build–review loop for all ten Level 1 corrections, with one builder, one
-independent public-tool reviewer and one consolidated checkpoint. Include
-DASK-01 for **verification only**. It remains a Level 2 item and is counted
-only there.
+**Completed in `34234c7`, 2026-12-30.** All ten corrections passed individual
+and combined independent public-tool review. No Level 1 issue was deferred.
+Section 9 records suite results, installed-package checks and limitations.
 
-| Group | Issue | Expected behavior to verify |
-| --- | --- | --- |
-| Core SDT | SUN-01 | Compute noon residuals day by day. Opposite errors of one hour give an RMSE of one hour. Cover missing events. |
-| Core SDT | DH-05 | Aggregate by calendar date across leap and nonleap years, excluding February 29 and preserving missing bins. |
-| Core SDT | DH-06 | Require explicit preprocessing for Bundt plotting. Preserve DH-07's recorded skip after failed final daylight estimation. |
-| Core SDT | CAP-01 | Report in-sample error and remove the unused random split. Preserve capacity screening and weight selection. |
-| Anomaly detection | OUT-01 | Exercise public `fit` without passing an unsupported argument to `fit_quantiles`. |
-| Anomaly detection | OUT-03 | Classify the supplied prediction residuals. Check their values and day count against distinct training data. |
-| Anomaly detection | OUT-04 | Initialize prediction storage on the first call and replace it on subsequent calls with different inputs. |
-| Distributed processing | DASK-02 | Leave the caller's client and cluster usable after success and failure. |
-| Distributed processing | S3-02 | Enumerate every key once across response pages and handle an empty bucket. |
-| Distributed processing | PKG-02 | Install the documented Dask extra in a fresh environment and import the S3 plug without a separate `boto3` install. |
+| Issue | Verified outcome |
+| --- | --- |
+| SUN-01 | Opposite one-hour daily noon errors give an RMSE of one hour. Missing events exclude only the affected residuals. |
+| DH-05 | Bundt medians align by month and day across years. February 29 is excluded and unobserved bins remain missing. |
+| DH-06 | Bundt plotting requires prepared data, preserves DH-07's recorded daylight skip and accepts undated inputs with `aggregate=False`. |
+| CAP-01 | The diagnostic reports in-sample MAE. Removing the unused random split preserved the capacity selector. |
+| OUT-01 | Public `fit` passes only supported arguments to the three fitting stages. |
+| OUT-04 | Each prediction replaces prior site data. Failed transforms leave no stale or partial prediction state. |
+| OUT-03 | The fitted classifier receives the current prediction residuals and returns one label per supplied day. |
+| DASK-02 | Caller-owned clients and clusters remain usable after success and failure. Dedicated-resource examples show caller cleanup. |
+| S3-02 | Paginated listings retain full keys, an empty bucket yields an empty list and later-page errors propagate. |
+| PKG-02 | Fresh editable and wheel installations with the Dask extra import the S3 plug without installing `boto3` separately. |
 
-**Verification and scope.** Provide a focused regression test or equivalent
-evidence for each correction. Exercise the three OUT paths independently of
-OUT-02's classifier dispatch defect. Leave OUT-02 open and limit conclusions
-to the paths exercised. Use local substitutes for Dask and S3 services.
-Check existing DASK-01 forwarding as specified in Section 6. If the check
-fails, report the discrepancy for separate direction.
-
-Run the full suite and the applicable optional-dependency checks. Report
-skips explicitly and exercise the Dask tests in an environment with the
-extra installed. Record new defects separately and refer any new scientific
-question to the owner before expanding scope.
-
-Review the combined diff through as many passes as needed. Retain each
-issue's evidence, limitations and proposed disposition in the handoff.
-After a clean review, present the proposed commit message and file-by-file
-summary for owner review. This planning decision authorizes no implementation,
-test runs, loop execution or commits.
+DASK-01 closed by verification of `5c1808a` during this review. It counts
+once under Level 2. The Level 1 outage checks used supplied classifiers or
+stage substitutes. The default ensemble remains within OUT-02.
 
 ### Decision-pass status and remaining specifications (2026-11-11)
 
@@ -270,10 +280,11 @@ name or an empirical tolerance without supporting evidence.
 
 ## Evidence and scope
 
-The review used source inspection, call-path tracing, existing-test inspection,
-and algebraic counterexamples. It did not execute tests or numerical solves,
-install dependencies, build distributions, measure performance, or operate cloud
-infrastructure. Runtime reproductions below are **proposed**, not completed.
+The original review used source inspection, call-path tracing, existing-test
+inspection and algebraic counterexamples. It did not execute tests or numerical
+solves, install dependencies, build distributions, measure performance or
+operate cloud infrastructure. Individual dispositions and Section 9 record
+subsequent implementation and verification.
 
 The reviewed areas were the core pipeline and time transformations, decomposition
 implementations, principal analysis algorithms, profiler and anomaly APIs, Dask
@@ -306,7 +317,7 @@ decomposition models, or uncertainty coverage. No RdTools files were modified.
 The follow-up public-API review was checked against the same repository revision.
 Its additional findings and refinements are incorporated at the owning code
 locations below. Verification consisted of source and existing-test inspection;
-the proposed runtime checks remain unexecuted.
+runtime checks were proposed at that stage.
 
 Paths below are repository-relative. Line numbers refer to the reviewed revision
 and are navigation aids; function names and issue IDs should remain the durable
@@ -475,44 +486,30 @@ implementation requests.
   that a warning alone makes their results valid. This is separate from the
   candidate-state defect in DH-02 and timestamp snapping in TIME-01.
 
-#### DH-05 — Bundt aggregation merges different calendar dates [P2]
+#### DH-05 — Bundt aggregation merges different calendar dates [P2, closed]
 
-- **Locations after DH-09:** `DataHandler.plot_bundt` and
-  [`_prepare_bundt_data`](../solardatatools/plotting.py#L433).
-- **Finding:** after removing February 29, the aggregation helper decrements every
-  day-of-year greater than 59, including dates in nonleap years. Nonleap March 1
-  is assigned to February 28, and March-through-December values in mixed-year
-  records are aggregated under different calendar dates.
-- **Proposed correction:** define the 365-day aggregation by month and day, or
-  adjust only leap-year dates after February. Keep the February 29 exclusion
-  explicit and preserve unobserved calendar bins as missing.
-- **Proposed verification:** exercise `DataHandler.plot_bundt` with distinct
-  calendar-day values in leap, nonleap, and mixed-year records. Check February
-  28, March 1, and December 31, including the array passed to the renderer.
-  Existing `test_bundt_plot.py` exercises only `plot_bundt_cake`.
+**Disposition, 2026-12-30.** Commit `34234c7` corrected
+[`_prepare_bundt_data`](../solardatatools/plotting.py#L433). Previously the
+helper also shifted nonleap March 1 onto February 28. It now excludes
+February 29 and subtracts one from the day of year only after February in
+leap years. Missing calendar bins remain missing. The
+[public wrapper tests](../tests/solardatatools/test_data_handler_plotting.py)
+check February 28, March 1 and December 31 in leap, nonleap and mixed records.
 
-#### DH-06 — Bundt initialization fails on an unprocessed handler [P2]
+#### DH-06 — Bundt initialization fails on an unprocessed handler [P2, closed]
 
-- **Locations:** `plot_bundt`, approximately lines 2488–2493; constructor
-  initialization of `daytime_analysis`; `run_pipeline` signature.
-- **Finding:** a fresh handler has `daytime_analysis=None`, but the guard
-  dereferences `.sunrise_estimates` on that value. If the guard does reach its
-  fallback, `run_pipeline(sunrise_sunset=True)` supplies an unsupported argument.
-- **Owner decision, 2026-10-22:** require explicit preprocessing before plotting.
-  `plot_bundt` must not run the pipeline automatically.
-- **Proposed correction:** check for the required processed data and both
-  daylight bounds. For a fresh or incompletely initialized handler,
-  raise a clear prerequisite error directing the caller to run `run_pipeline`
-  with their chosen settings. Remove the implicit preprocessing fallback.
-  Preserve DH-07's separate behavior when a pipeline attempt has already
-  recorded unavailable final daylight. In that case, record the Bundt plot
-  as skipped and return `None`, as covered by the
-  [pipeline outcome tests](../tests/solardatatools/test_pipeline_outcomes.py).
-- **Proposed verification:** check the prerequisite error on fresh and
-  partially initialized handlers without starting preprocessing or mutating
-  analysis state. Check the recorded skip after failed daylight estimation
-  and successful plotting on a prepared handler. Coordinate with DH-05's
-  calendar checks.
+**Disposition, 2026-12-30.** Commit `34234c7` removed the implicit
+preprocessing attempt from `DataHandler.plot_bundt`, implementing the
+2026-10-22 decision. An absent or empty raw matrix or incomplete daily sunrise
+and sunset estimates produce a prerequisite error directing the caller to
+`run_pipeline`. Calendar aggregation also requires a date for each day.
+An undated matrix can use `aggregate=False`.
+
+The [plotting tests](../tests/solardatatools/test_data_handler_plotting.py)
+cover fresh, partially prepared and usable handlers without starting a
+pipeline from the plot. The [pipeline outcome tests](../tests/solardatatools/test_pipeline_outcomes.py)
+confirm that an existing failed final daylight stage still results in a
+recorded skip and a `None` return under DH-07.
 
 #### DH-07 — Pipeline continuation loses numerical failure information [P2]
 
@@ -689,8 +686,8 @@ implementation requests.
   advisory's use of accepted observations. Specify DH-07's stage outcomes and
   reset contract before DH-08 and implement those changes in a subsequent diff.
   DH-08 need not wait for the native decomposition rewrite; DH-07's integration
-  must respect the result contracts owned by SD-01/SD-06. DH-05/DH-06 remain
-  independently scheduled. Document placement beside DH-07 reflects code
+  must respect the result contracts owned by SD-01/SD-06. DH-05/DH-06 closed
+  separately in `34234c7`. Document placement beside DH-07 reflects code
   location, not implementation order.
 - **Proposed verification:** retain the clock-frame and units regressions and
   DH-04's raw heatmap regression after the wrapped-record daylight exit.
@@ -732,8 +729,8 @@ implementation requests.
   conventions, defaults, and established plot content. Preserve the selected
   observation/corrected clock, date axes, masks, units, and source-array
   immutability. Keep existing public plotting entry points available; internal
-  extraction does not require a new public API. DH-05/DH-06 own the separately
-  planned Bundt calendar and prerequisite corrections, and PROF-03 owns clipping
+  extraction does not require a new public API. DH-05/DH-06 covered the separate
+  Bundt calendar and prerequisite corrections, and PROF-03 owns clipping
   mask alignment. Do not fold those behavioral changes into this extraction.
   Moving the small score/flag/signal/mask container classes is outside this item.
 - **Owner-approved display correction, 2026-11-12:** the seasonal density
@@ -2023,8 +2020,8 @@ with no usable candidate is a numerical failure, not a no-change finding.
   post-solve acceptance checks and the IRL1 stopping rules. Unsupported solver
   configurations are configuration problems, not evidence about the fitted
   components; retain the existing distinction between invalid configuration and
-  expected numerical failure. Coordinate forwarding with DASK-01 and resolved
-  configuration preservation with LFA-03.
+  expected numerical failure. Preserve the forwarding verified under DASK-01
+  and coordinate resolved configuration preservation with LFA-03.
 - **Result lifetime:** the lightweight public result in SD-01 represents the
   returned fit, separately from the reusable CVXPY workspace. Later parameter
   updates or solves must not alter an earlier result's component values or
@@ -2352,22 +2349,20 @@ with no usable candidate is a numerical failure, not a no-change finding.
 
 ### `solardatatools/algorithms/capacity_change.py`
 
-#### CAP-01 — Reported holdout error is training error [P2]
+#### CAP-01 — Reported holdout error is training error [P2, closed]
 
-- **Owner scope clarification, 2026-10-21:** preserve the capacity selector's
-  design. Correcting the reporting defect is a bounded issue and does not
-  require replacing the selector.
-- **Location:** `optimize_weight`, approximately lines 135–155.
-- **Finding:** the train/test split is discarded and both masks are assigned the
-  same observations. `holdout_error` consequently equals in-sample error. The
-  actual selection rule uses in-sample fit and structural jump conditions.
-- **Proposed correction:** name reported metrics according to their actual
-  meaning and remove the unused random split while retaining the structural
-  screening rule. Its use of in-sample fit as one screening condition is not
-  itself a defect. Do not turn this terminology correction into selection by
-  reconstruction holdout error.
-- **Proposed verification:** inspect the masks and reported metric semantics; if
-  validation is retained, verify disjointness and exclusion from the fit.
+**Disposition, 2026-12-30.** Commit `34234c7` removed the unused random split
+from `CapacityChange.optimize_weight`. Both former masks contained the same
+observations. The sweep now reports the in-sample mean absolute residual in
+`train_error` and plots it relative to its maximum over the grid. The first
+slot of the five-tuple, `holdout_error` and `test_error` are all `None`.
+A fixed weight leaves `train_error` unset.
+
+The [capacity tests](../tests/solardatatools/test_capacity_change.py) cover
+the masks, metric, plot, fixed-weight behavior and structural screening.
+Independent comparisons on two 366-day records preserved the selected
+weights, fitted components and labels. CAP-02 remains open for reference
+endpoint verification.
 
 #### CAP-02 — Check the constant-component endpoint of the capacity weight grid [focused review]
 
@@ -3845,16 +3840,16 @@ a planning decision, not authorization to remove source or public exports now.
 
 ### `solardatatools/algorithms/sunrise_sunset_estimation.py`
 
-#### SUN-01 — Solar-noon RMSE is computed from aggregate bias [P2]
+#### SUN-01 — Solar-noon RMSE is computed from aggregate bias [P2, closed]
 
-- **Location:** `calculate_errors`, approximately lines 350–369.
-- **Finding:** both events and all days are averaged before the residual is
-  formed. Daily noon errors of $+1$ and $-1$ hours consequently report zero rather
-  than an RMSE of one hour.
-- **Proposed correction:** calculate noon separately for each day, then form daily
-  residuals and RMSE. Define missing-event handling consistently.
-- **Proposed verification:** the cancellation example and missing-event cases.
-- **Related:** TIME-02 owns the sampling-grid construction issue in this file.
+**Disposition, 2026-12-30.** Commit `34234c7` corrected
+`SunriseSunset.calculate_errors`. The daily noon residual is the average
+of the sunrise and sunset residuals for that day. Each measured or estimated
+noon comparison requires both events in that series and the reference.
+Individual event metrics retain their own valid observations. A metric
+with no valid residuals returns NaN. The [regression tests](../tests/solardatatools/test_sunrise_sunset_estimation.py)
+verify that daily noon errors of $+1$ and $-1$ hours give an RMSE of one
+hour and cover missing events. TIME-02 addressed the sampling grid separately.
 
 The threshold search in `run_optimizer` (approximately lines 184–293) is also a
 caller of the reusable seasonal-quantile model proposed in SD-06. Retain its
@@ -3989,18 +3984,51 @@ every reconstruction holdout calculation.
 
 ## 4. Anomaly detection
 
+### Next consolidated work package
+
+**Planned, 2026-12-30.** OUT-02, OUT-06 and OUT-05 form the next Level 2
+package. The proposed procedure below applies only after separate owner
+authorization. No implementation or review loop has started for this package.
+
+Use one builder and one independent public-tool reviewer. Work through
+these three checkpoints in order, resolving in-scope findings at each step
+before continuing. A material change to a model or public contract requires
+owner direction. Record any such deferral with evidence and continue with
+independent work where possible. Routine corrections within the agreed
+scope can proceed without an owner handoff between items.
+
+1. **OUT-02 — Classifier selection and fitting.** Exercise every advertised
+   classifier through an actual fit. Check the base installation and the
+   optional anomaly extra, including the default ensemble and fixed-round
+   XGBoost fit. Use data with enough training observations and features for
+   the existing 57-component PCA models. Defer any change to the PCA dimension
+   or classifier specification for separate review.
+2. **OUT-06 — Regression weights.** Check generated and explicit weights
+   against the resolved feature and basis ordering. Compare fit-time overrides
+   and repeated fits with fresh construction at the same dimensions.
+3. **OUT-05 — Partition dates and masks.** Check both shuffle modes on sites
+   with different date ranges and interior exclusions. Compare splitting
+   before and after dilation by date and value, including each original
+   handler's mask coordinates.
+
+**Combined review.** Exercise the public split, dilation, fit and prediction
+path on distinguishable training and prediction days. Repeat prediction on
+a different set of days and verify alignment of dates, residuals and labels.
+Preserve OUT-01, OUT-04 and OUT-03. Retain the current quantile estimator
+until PKG-03. Include the relevant QA-02 and QA-03 checks, the full suite,
+optional dependency results, skips and limitations in one consolidated review.
+After a clean result, present one proposed commit message and file-by-file
+summary for owner review.
+
 ### `anomalydetector/detector_model.py`
 
-#### OUT-01 — Public `fit` forwards an unsupported argument [P1]
+#### OUT-01 — Public `fit` forwards an unsupported argument [P1, closed]
 
-- **Locations:** `fit`, approximately lines 412–419; `fit_quantiles` signature,
-  approximately lines 209–216.
-- **Finding:** every `fit` call passes `client=client` to a method that does not
-  accept it, including when the value is `None`.
-- **Proposed correction:** remove obsolete forwarding or implement a consistent
-  contract if client support is intended.
-- **Proposed verification:** exercise the public orchestration method with
-  lightweight stage substitutes and verify argument compatibility.
+**Disposition, 2026-12-30.** Commit `34234c7` stopped forwarding `client` to
+`fit_quantiles`. Public `fit` retains the unused parameter for compatibility.
+[Stage checks](../tests/anomalydetector/test_OutagePipeline.py) verify the
+arguments passed to each fitting stage. Independent verification with a
+supplied logistic regression classifier matched the three direct stage calls.
 
 #### OUT-02 — Classifier selection disables or misnames supported models [P1]
 
@@ -4046,26 +4074,22 @@ every reconstruction holdout calculation.
   validation observations. Validation data must not enter classifier training
   or determine a stopping iteration.
 
-#### OUT-03 — Prediction classifies training residuals [P1]
+#### OUT-03 — Prediction classifies training residuals [P1, closed]
 
-- **Location:** `predict_residuals`, approximately lines 507–510.
-- **Finding:** prediction concatenates `residuals_train` and `residuals_failure`,
-  ignoring `residuals_test` produced by `predict_linear`. The output concerns the
-  training cases rather than the supplied prediction dataset.
-- **Proposed correction:** transform and classify prediction residuals using the
-  stored preprocessing and classifier.
-- **Proposed verification:** a different prediction-day count and distinguishable
-  residual values; verify output length and data dependence.
+**Disposition, 2026-12-30.** Commit `34234c7` changed `predict_residuals`
+to transform and classify `residuals_test` from the current prediction.
+The [regression tests](../tests/anomalydetector/test_OutagePipeline.py)
+check residual values, preprocessing inputs and one label per prediction
+day. Independent checks reproduced the labels with the stored training
+residuals removed.
 
-#### OUT-04 — First prediction writes into uninitialized storage [P2]
+#### OUT-04 — First prediction writes into uninitialized storage [P2, closed]
 
-- **Locations:** initialization near line 199; assignment near line 470.
-- **Finding:** `quantile_test` is initialized to `None`, then indexed as a
-  dictionary in `predict_quantiles`.
-- **Proposed correction:** initialize prediction storage for each prediction call
-  so stale keys cannot survive across datasets.
-- **Proposed verification:** first and consecutive predictions with different
-  datasets; coordinate with OUT-03 while retaining separate failure assertions.
+**Disposition, 2026-12-30.** In `34234c7`, `predict_quantiles` clears
+previous prediction state and stores a new dictionary only after every
+site transform succeeds. [Regression tests](../tests/anomalydetector/test_OutagePipeline.py)
+cover first and repeated calls, replacement of site data and failure during
+a transform. Independent review also verified a successful retry.
 
 #### OUT-06 — Fitting overrides leave dimension-dependent regression weights stale [P2]
 
@@ -4274,44 +4298,34 @@ tracked under PKG-01. No duplicate implementation item is intended here.
 
 ### `sdt_dask/dask_tool/runner.py`
 
-#### DASK-01 — Verify forwarding of caller pipeline options [P1, verification pending]
+#### DASK-01 — Verify forwarding of caller pipeline options [P1, closed]
 
-- **Original finding:** `Runner.set_up` accepted caller options but supplied
-  only hard-coded settings to the delayed tasks. This could select a different
-  power channel from the one requested.
-- **Current source, 2026-12-30:** DH-07 commit `5c1808a` changed
-  [task construction](../sdt_dask/dask_tool/runner.py#L174) to merge
-  `fix_shifts=True` and `verbose=False` with caller overrides. The delayed
-  function passes the merged options to
-  [`DataHandler.run_pipeline`](../sdt_dask/dask_tool/runner.py#L111).
-  The [existing Dask tests](../tests/sdt_dask/test_runner_outcomes.py)
-  exercise `fix_shifts=False` and a supplied sampling interval.
-- **Verification only in the Level 1 work package:** use a recording
-  pipeline stub in the delayed graph to check defaults and exact forwarding
-  of a nondefault power column, solver, threshold and correction settings.
-  Record the result for owner review. Leave DASK-01 open pending verification
-  and disposition. Any correction requires separate direction.
+**Disposition, 2026-12-30.** Closed by verification. DH-07 commit `5c1808a`
+already changed [task construction](../sdt_dask/dask_tool/runner.py#L174)
+to merge `fix_shifts=True` and `verbose=False` with caller overrides and
+[forward the result](../sdt_dask/dask_tool/runner.py#L111) to
+`DataHandler.run_pipeline`. No forwarding change was needed in `34234c7`.
 
-#### DASK-02 — Result collection shuts down caller-owned infrastructure [P2]
+The builder exercised two keys per configuration in the synchronous delayed
+graph. Independent review exercised three keys across three configurations.
+The recording pipeline received exactly the expected defaults and overrides
+for the power column, solvers, thresholds, correction options and verbosity.
+No pipeline ran during graph construction. This verifies forwarding of the
+current options. SD-06 retains responsibility for future solver-option changes.
 
-- **Location:** `get_result`, approximately line 216.
-- **Finding:** the runner accepts an existing client but unconditionally calls
-  `client.shutdown()`, terminating the scheduler/workers rather than merely
-  releasing its own work.
-- **Owner decision:** the caller manages client and cluster cleanup. `Runner`
-  never shuts down the supplied cluster, on success or failure; do not add a
-  runner shutdown option.
-- **Proposed correction:** remove the unconditional shutdown and document the
-  caller's resource ownership. Result collection must leave the supplied client
-  usable. Limit runner cleanup to resources associated with its own work, such
-  as report files and references to completed computations. Update Dask examples
-  and migration guidance to show explicit caller cleanup, including on failure,
-  so users of dedicated cloud clusters know when to release them. The earlier
-  proposal for configurable runner ownership/shutdown is superseded.
-- **Proposed verification:** recording clients cover successful result collection
-  and failures during computation or report writing. Verify that the runner
-  neither closes the supplied client nor shuts down its cluster, and that it can
-  be used for subsequent work. No live cloud infrastructure is required.
+#### DASK-02 — Result collection shuts down caller-owned infrastructure [P2, closed]
+
+**Disposition, 2026-12-30.** Commit `34234c7` removed the unconditional
+`client.shutdown()` from `Runner.get_result`. The caller manages both the
+client and cluster on success and failure. The [migration guidance](../sdt_dask/README.md#client-and-cluster-ownership)
+and local, Azure and Fargate examples show cleanup for dedicated resources.
+Shared resources remain under their owner's control.
+
+[Recording-client tests](../tests/sdt_dask/test_runner_outcomes.py) cover
+success and failures in submission, result retrieval, CSV writing and report
+exit. A local in-process cluster accepted subsequent work after successful
+runs, task failure and CSV failure. Cloud cleanup examples were checked
+with substitutes.
 
 ### `sdt_dask/dataplugs/S3Bucket_plug.py` and `sdt_dask/dataplugs/csv_plug.py`
 
@@ -4350,18 +4364,15 @@ tracked under PKG-01. No duplicate implementation item is intended here.
 
 ### `sdt_dask/dataplugs/S3Bucket_plug.py`
 
-#### S3-02 — Key enumeration stops after one response page [P2]
+#### S3-02 — Key enumeration stops after one response page [P2, closed]
 
-- **Location:** `_pull_keys`, approximately lines 79–85.
-- **Finding:** one `list_objects_v2` call ignores continuation, silently omitting
-  objects beyond the first page from the analysis cohort. The AWS contract permits
-  at most 1,000 objects per response.
-- **Proposed correction:** use pagination and retain the full intended key set.
-- **Proposed verification:** stub multiple pages and an empty bucket; assert every
-  key appears exactly once. No live AWS request is necessary.
-- **Reference:** [AWS `list_objects_v2` contract](https://docs.aws.amazon.com/boto3/latest/reference/services/s3/client/list_objects_v2.html).
-
-The missing `boto3` installation dependency is tracked under PKG-02.
+**Disposition, 2026-12-30.** Commit `34234c7` replaced a single listing call
+with the [`list_objects_v2` paginator](https://docs.aws.amazon.com/boto3/latest/reference/services/s3/client/list_objects_v2.html)
+in `S3Bucket._pull_keys`. It returns full keys in listing order and handles
+pages without `Contents`. [Stubbed tests](../tests/sdt_dask/test_s3_bucket.py)
+check 1,001 keys, continuation tokens, an empty bucket and propagation of a
+later-page error. PKG-02 supplied the dependency. S3-01 remains open for CSV
+parsing and timezone semantics.
 
 ## 7. Dependencies, distribution, and licensing
 
@@ -4402,18 +4413,18 @@ The missing `boto3` installation dependency is tracked under PKG-02.
   [NumPy 2 additions](https://numpy.org/doc/2.0/release/2.0.0-notes.html#array-api-compatible-functions-aliases),
   [NumPy 1.24 expired deprecations](https://numpy.org/doc/1.24/release/1.24.0-notes.html#expired-deprecations).
 
-#### PKG-02 — The documented Dask extra omits an S3 import dependency [P2]
+#### PKG-02 — The documented Dask extra omits an S3 import dependency [P2, closed]
 
-- **Locations:** optional dependencies around `pyproject.toml:77`;
-  `sdt_dask/dataplugs/S3Bucket_plug.py:4`; `docker/Dockerfile`.
-- **Finding:** the S3 module imports `boto3`, but the documented extra does not
-  supply it. The Dockerfile installs it separately, masking the omission in that
-  environment. Inspection of the dependency metadata did not establish a mandatory
-  transitive installation through the existing extra.
-- **Proposed correction:** explicitly declare the dependency in the appropriate
-  supported extra and align installation documentation.
-- **Proposed verification:** fresh installation of that extra followed by an S3
-  module import, with no AWS calls.
+**Disposition, 2026-12-30.** Commit `34234c7` added `boto3` to the
+[Dask extra](../pyproject.toml) and updated the installation instructions.
+The [Dockerfile](../docker/Dockerfile) resolves its existing
+`boto3==1.34.131` pin in the same installation as the Dask dependencies
+so the resolver can account for the shared `botocore` requirement.
+
+Fresh Python 3.12 editable and wheel installations imported the S3 plug
+and runner outside the checkout without a separate `boto3` installation.
+Both passed `pip check` and the 11 Dask tests. Section 9 records the
+packaging limits. PKG-01 and CI-03 remain open.
 
 #### PKG-03 — Native quantile functionality replaces spcqe alongside OSD retirement [refactoring decision]
 
@@ -4711,8 +4722,9 @@ tests, installations, or experiments.
   initially; use timing and compatibility evidence before proposing changes.
 - **Proposed scope:** add a small macOS installed-package check on one supported
   Python version rather than multiplying the entire OS/Python matrix. Exercise
-  optional extras in separate jobs as PKG-01/PKG-02/OUT-02 resolve their supported
-  dependency contracts. Keep ordinary PR validation independent of licensed
+  optional extras in separate jobs as PKG-01 and OUT-02 resolve their supported
+  dependency contracts. Include the S3 import verified under PKG-02.
+  Keep ordinary PR validation independent of licensed
   solvers; put MOSEK validation in a separate explicitly invoked job with its
   required installation, license configuration, and QA-04 numerical comparisons.
   The dormant AWS/license steps in `test.yml` do not establish that coverage.
@@ -4765,18 +4777,19 @@ tests, installations, or experiments.
   checkout revision, artifact run ID, and package-version agreement, including
   when the default branch has advanced since the release. Validate the Docker
   build locally or in a nonpublishing job, including its Dask dependency
-  resolution. Coordinate with PKG-01/PKG-02
-  for the Docker/extras pins. Actual PyPI or Docker Hub publication and credential
+  resolution. Coordinate the Docker and extras pins with PKG-01 and preserve
+  PKG-02's joint dependency resolution. Actual PyPI or Docker Hub publication and credential
   changes require their own authorization; this plan entry does not trigger them.
 - **Reference:** [GitHub `workflow_run` revision and artifact semantics](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run).
 
 ### Distribution validation
 
-#### QA-02 — Installed-wheel behavior remains unverified
+#### QA-02 — Complete installed-wheel verification
 
-- **Evidence gap:** building distributions does not establish that the resulting
-  wheel imports and serves public entry points outside the source checkout.
-  Missing package assets were not established by this review.
+- **Evidence to date:** PKG-02 verified the Dask extra, S3 and runner imports
+  and all 11 Dask tests outside the checkout. The reviewed wheel came from
+  a Git-backed source tree. Section 9 records a separate missing-fixture
+  observation for a plain source copy.
 - **CI integration:** CI-01 supplies the first automated build, metadata, and
   installed-wheel checks. CI-02 adds compatibility/extras checks as their
   contracts are resolved. The broader public-flow, asset, license, and native
@@ -4784,8 +4797,8 @@ tests, installations, or experiments.
 - **Proposed verification:** when authorized, install the built wheel in an
   isolated environment, run outside the checkout, and exercise representative
   imports, packaged resources, optional extras, and license contents. Coordinate
-  with PKG-01, PKG-02, OUT-02 and LICENSE-01. SHADE-02 verified deferred
-  loading in the checkout. Installed-wheel verification remains under QA-02.
+  with PKG-01, OUT-02 and LICENSE-01. Include SHADE-02's deferred loading
+  behavior in the installed-wheel checks.
   Include PKG-03's fitted outage-model save/load/predict lifecycle with the
   native quantile implementation, and PROF-02's default threshold-estimation
   path on the base installation. Source-checkout imports and constructor-only
@@ -4795,14 +4808,14 @@ tests, installations, or experiments.
 
 #### QA-03 — Focused contract coverage is missing for the reported failures
 
-- Existing anomaly tests exercise quantile transformation and linear coefficients,
-  but not the full fitting/prediction lifecycle or exported split.
+- Level 1 covered fitting-stage arguments, prediction state and residuals.
+  The [next outage package](#next-consolidated-work-package) covers classifier
+  selection, dimension changes, the exported split and the integrated lifecycle.
 - Include numerical failure-result propagation, independent-stage continuation,
   dependency skips, and partial `DataHandler`/Dask reports (DH-07). A returning
   pipeline call must not be treated as evidence that every stage succeeded.
-- Existing Bundt tests cover the renderer, nonaggregated handler plots
-  and the skip after failed daylight estimation. Add public wrapper checks
-  for calendar aggregation and preprocessing prerequisites (DH-05/DH-06). Include
+- DH-05/DH-06 added public wrapper checks for calendar aggregation and
+  preprocessing prerequisites and verified the failed-daylight skip. Include
   explicit preprocessing prerequisites and full-record clear-day eligibility
   checks for profiling (PROF-02/PROF-03), and
   unavailable-subset/failed-fold results for sensor identification (SENSOR-02).
@@ -4815,8 +4828,9 @@ tests, installations, or experiments.
   semantics (QUALITY-01), and zero/signed shading components (SHADE-01).
   The SHADE-01 regressions are complete. Section 9 records their results.
 - DH-07 added [Dask runner tests](../tests/sdt_dask/test_runner_outcomes.py).
-  Use local substitutes for option forwarding, pagination, schema parsing
-  and cluster ownership. DASK-01 is verification only in the Level 1 package.
+  DASK-01, DASK-02 and S3-02 verified forwarding, resource ownership and
+  pagination locally. S3-01 still needs schema and timezone checks for both
+  loaders with local fixtures and stubbed S3 reads.
 - The proposed checks attached to each issue are the starting point for an
   approved verification scope, not a request for exhaustive testing or replacement
   of all existing fixtures.
@@ -7012,6 +7026,40 @@ Matplotlib 3.10.8, seaborn 0.13.2 and Agg. Ruff lint, formatting and
 
 The owner agreed to the [three-level triage](#three-level-triage) and a
 [single Level 1 work package](#consolidated-level-1-work-package) with
-ten proposed corrections and a separate verification of DASK-01. The
-decision covers planning only. Implementation and review-loop execution
-await separate authorization.
+ten proposed corrections and a separate verification of DASK-01. That
+initial decision covered planning only.
+
+### 2026-12-30 — Level 1 completed and DASK-01 closed
+
+- **Disposition.** The ten Level 1 issues closed in `34234c7` after sequential
+  public-tool reviews and a clean combined review. No issue was deferred.
+  The 27 implementation, documentation and test files in the commit match
+  the independently reviewed files. The commit also contains the owner's
+  earlier plan edit, excluded from that review.
+- **DASK-01.** The owner closed this Level 2 item on the delayed-graph
+  verification recorded in Section 6. Forwarding had been corrected in
+  `5c1808a`. DASK-02 changed resource ownership only.
+- **Checks.** Both full-suite runs were independently reproduced. Python
+  3.13.11 passed 327 tests and skipped the two optional modules because
+  `dask.distributed` and `boto3` were unavailable. Python 3.12.11 with the
+  Dask extra passed 338 tests with no skips. Ruff lint and formatting checks
+  on Python files and `git diff --check` passed. Three notebooks were validated
+  and eight cleanup examples exercised with substitutes.
+- **Installed packages.** The fresh editable install and the wheel each
+  passed `pip check` and all 11 Dask tests outside the checkout. An initial
+  wheel from a plain copy without Git metadata omitted `clear_PCA.txt`.
+  The wheel rebuilt from a Git-backed copy included the fixture. No fixture
+  packaging change was made. Broader distribution checks remain under QA-02.
+- **Limits.** The outage checks used supplied classifiers or stage substitutes.
+  Existing solver and missing-data warnings remain. The local checks did not
+  exercise Azure credential setup, live cloud services, an image build or
+  release publication.
+
+### 2026-12-30 — Level 2 sequence proposed
+
+The owner selected [OUT-02 → OUT-06 → OUT-05](#next-consolidated-work-package)
+as the next consolidated package. The [proposed sequence](#proposed-level-2-sequence)
+groups the other Level 2 issues by dependency and identifies where owner
+review or Level 3 model work is needed. QA-02 and QA-03 remain open throughout.
+This update records planning decisions only. It does not authorize implementation,
+test runs, dependency changes, review-loop execution or commits.
