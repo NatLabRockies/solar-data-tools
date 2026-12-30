@@ -4,7 +4,7 @@
 - Review register: public tool
 - Reviewed revision: `e1cd896e6bd86f2fb12bd4c588af4f3a64103e92` (`main` at review time)
 - Branch when this plan was recorded: `cleanup`, at the same revision
-- Last revised: 2026-12-30, SHADE-03 repeated-fit closeout
+- Last revised: 2026-12-30, SHADE-02 corpus loading closeout
 - Status: working document. Implementation requires issue-specific authorization.
 
 ## Purpose and authorization
@@ -96,14 +96,15 @@ their recorded verification requirements remain unchanged.
 
 ### Latest completion status (2026-12-30)
 
-**SHADE-03 is closed.** Each explicit `ShadeAnalysis.run()` now solves with
-the requested settings. Section 3 derives the zero-shade threshold and
-reports the regularization sweep. Section 9 records both public-tool review
-passes and the resolution of all three findings. SHADE-02, QUANT-01 and
-the remaining native decomposition work stay open.
+**SHADE-02 is closed.** All five SHADE issues are now closed. Ordinary
+package imports and default shade fits no longer read the shading corpus.
+Section 3 records the import measurements and Section 9 records the clean
+public-tool review. QUANT-01 and the remaining native decomposition work
+stay open.
 
 | Completed work | Commit | Outcome |
 | --- | --- | --- |
+| SHADE-02 | `63d0608` | Deferred the corpus read until first use. Median import time fell from 2.56 to 1.75 s and peak memory from 428 to 255 MiB locally. |
 | SHADE-03 | `5cdf434` | Reused the CVXPY formulation across weight changes, validated each fit and added 36 regression cases. |
 | SHADE-01 | `62fcd1d` | Preserved component energy and additivity in clock-time reconstruction and aligned annotation eligibility across plots and exports. |
 | SHADE-05 | `9161dfa` | Preserved the calendar and marked estimates outside the fitted declination range unavailable. |
@@ -182,6 +183,7 @@ Empirical choices also require validation.
 | LFA accounting — LFA-05 | Carry the agreed observed-only accounting, filled fitting vector, partial-day factors, measured-zero handling, and positivity-based admission with existing quality/outage flags. | Equivalent W/Wh and kW/kWh inputs through the handler to fit masks, totals, and Shapley factors. |
 | Native LFA/Dask — LFA-03/LFA-06/LFA-07, DH-07 | Validate the transferred soiling model, distinguish incomplete numerical screening from no soiling, retain accepted snapshots, and remove the Dask duration gate. | Short-record and failed-candidate/refinement cases through direct LFA and per-key Dask reports. |
 | Shading — SHADE-01 | Closed after scientific and public-tool review. | Shared linear reconstruction preserves component energy and additivity. Heatmap, export and polar tests distinguish unassessed samples from negative detections. |
+| Shading — SHADE-02 | Closed in `63d0608` after public-tool review. | Fresh processes skip the archive on import and default fitting. Direct access and class-specific PCA share one cached DataFrame. |
 | Shading — SHADE-03 | Closed in `5cdf434` after public-tool review. | Repeated fits agree with fresh fits across weight changes and satisfy the analytical zero-shade condition. Failed refits invalidate earlier results. |
 | Profiling — PROF-01/PROF-02/PROF-03 | Specify Fourier details and physical constraints, migrate the threshold solver, and separate daily-envelope from sample-incidence eligibility. | Default study path on the base install; direct and `estimate_all` orientation calls agree on masks without persistent mutation. |
 | Native quantiles/saved models — PKG-03, QA-02 | Record independent fitting, rearrangement, interaction bases, coefficient evaluation, signed-time behavior, and the agreed retraining migration for legacy artifacts. | Unsorted levels and evaluation before/after the training origin in both consumers; installed-wheel save/load/predict. |
@@ -3428,19 +3430,39 @@ compatibility with the forward transform and continuity with earlier
 results. The physical losses at the two measured sites remain unknown.
 General calibration and strongly truncated profiles remain open.
 
-#### SHADE-02 — Basic package import eagerly loads the shading corpus [P2]
+#### SHADE-02 — Basic package import eagerly loads the shading corpus [P2, closed]
 
-- **Locations:** module-level corpus read near line 30; `make_class_parameters`
-  near line 469. Import chain includes `solardatatools.__init__`, `DataHandler`,
-  and `solardatatools.algorithms.__init__`.
-- **Finding:** ordinary package import parses a 167,780,005-byte CSV from the
-  compressed corpus and retains it, although only `make_class_parameters` uses
-  it. Worker processes repeat this work. Archive size was inspected; import time
-  and peak memory were not measured.
-- **Proposed correction:** load/cache the corpus when that operation requires it.
-- **Proposed verification:** ordinary import does not read the corpus; first-use
-  loading produces unchanged class parameters. Any performance measurements are
-  separate proposed work, not existing evidence.
+**Disposition, 2026-12-30.** At `304a9e2`, a plain `import solardatatools`
+reached the shade module through `DataHandler`, `data_filling` and
+`solardatatools.algorithms`. Each fresh process parsed a 167,780,005-byte
+CSV inside `transformed_data_corpus.zip` and retained 33,241 profiles of
+256 samples each. Ordinary shade fits use the separately packaged basis.
+
+Commit `63d0608` defers the read in [shade.py](../solardatatools/algorithms/shade.py)
+until the first call to `make_class_parameters()` or direct access to
+`shade.DATA_CORPUS`. Both paths share one DataFrame per process after a
+successful read. Named and wildcard imports that request `DATA_CORPUS`
+also load it. The archive stays in the distribution. The PCA calculation,
+packaged basis, estimator and reconstruction are unchanged.
+
+**Import measurements.** The first two result columns give medians from
+three fresh processes per version in the source checkout on macOS arm64
+with Python 3.13.11 and pandas 3.0.0. Timing covered
+`import solardatatools`. Resident memory is process RSS immediately after
+import. Peak memory is the process high-water mark through import.
+The independent reviewer ran one fresh process per revision.
+
+| Metric | Before (`304a9e2`) | After (`63d0608`) | Independent before | Independent after |
+| --- | ---: | ---: | ---: | ---: |
+| Import time | 2.56 s | 1.75 s | 2.695 s | 1.700 s |
+| Resident memory after import | 399 MiB | 253 MiB | — | — |
+| Peak memory through import | 428 MiB | 255 MiB | 426.6 MiB | 255.2 MiB |
+| Corpus reads during import | 1 | 0 | 1 | 0 |
+
+The original CSV read alone took a median 0.89 s. These local measurements
+describe startup. Processes that request the corpus still pay the loading
+cost on first use and retain it in memory. Section 9 records the compatibility
+and numerical checks.
 
 #### SHADE-03 — Repeated runs ignore changed model settings [P2, closed]
 
@@ -4676,7 +4698,8 @@ tests, installations, or experiments.
 - **Proposed verification:** when authorized, install the built wheel in an
   isolated environment, run outside the checkout, and exercise representative
   imports, packaged resources, optional extras, and license contents. Coordinate
-  with PKG-01, PKG-02, OUT-02, SHADE-02, and LICENSE-01.
+  with PKG-01, PKG-02, OUT-02 and LICENSE-01. SHADE-02 verified deferred
+  loading in the checkout. Installed-wheel verification remains under QA-02.
   Include PKG-03's fitted outage-model save/load/predict lifecycle with the
   native quantile implementation, and PROF-02's default threshold-estimation
   path on the base installation. Source-checkout imports and constructor-only
@@ -6843,5 +6866,31 @@ cover all four weights, structural and input changes, result lifetime,
 annual reporting, detection exports, validation and recovery. Both final
 suite runs passed 301 tests with one skip for unavailable Dask. The reviewer
 promoted runtime warnings to errors. Ruff lint, formatting and
-`git diff --check` passed. SHADE-02 corpus loading and the broader SD-06
-work remain separate.
+`git diff --check` passed. SHADE-02 covers corpus loading separately.
+The broader SD-06 work remains open.
+
+### 2026-12-30 — SHADE-02 closed after public-tool review
+
+**Owner decision.** The owner approved loading the corpus on first use,
+preserving direct access to `shade.DATA_CORPUS` and adding regression tests.
+Commit `63d0608` on `cleanup` contains the two files reviewed against
+`304a9e2`. Both SHA-256 hashes match the reviewed versions.
+
+**The first public-tool review found no issues.** The independent reviewer
+verified that package import and default shade fitting left the archive
+unopened and confirmed the import improvements in Section 3.
+All 25 previously exported names remained available. Five concurrent
+requests shared one successful read and one DataFrame. A simulated initial
+read failure left the loader able to retry successfully.
+
+**Numerical verification.** The reviewer obtained identical PCA means,
+eigenvalues and eigenvectors before and after the change for the full
+corpus and two filtered selections. The [four regression cases](../tests/solardatatools/test_shade_corpus.py)
+exercise both first-use paths in fresh processes and independently check
+the mean, leading eigenvalues and orthonormal eigenpairs for the full
+corpus and a south-facing subset. The eigenpair checks allow either sign
+for each eigenvector.
+
+**Checks and limits.** The implementation and independent review runs each
+passed 305 tests with one skip for unavailable Dask. Ruff lint, formatting
+and `git diff --check` passed. Installed-wheel verification was not repeated.
