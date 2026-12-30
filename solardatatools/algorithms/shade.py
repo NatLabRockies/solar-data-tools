@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import cvxpy as cvx
 from scipy.interpolate import interp1d
+from scipy.sparse import csr_matrix
 import matplotlib.pyplot as plt
 import seaborn as sns
 from pathlib import Path
@@ -51,7 +52,6 @@ class ShadeAnalysis:
         self.power_estimate = None
         self.year_analysis_df = None
         self.scale_factor = 1 / self.dh.capacity_estimate
-        self.unrolled_shade = None
         self._pt1 = None
 
     @property
@@ -87,6 +87,30 @@ class ShadeAnalysis:
             return None
         return self._declination_rows() >= 0
 
+    @property
+    def reconstruction_coverage(self):
+        """Dates available for clock-time energy totals, or None before fitting.
+
+        A fitted date is unavailable if its daylight mask is empty and any
+        fitted component is nonzero. This also protects a signed profile
+        whose sum cancels. An all-zero decomposition needs no daylight slots.
+        The difference from ``daily_coverage`` identifies these empty-mask
+        failures separately from dates outside the fitted range.
+        """
+        covered = self.daily_coverage
+        if covered is None:
+            return None
+        empty = covered & ~self.dh.boolean_masks.daytime.any(axis=0)
+        if empty.any():
+            rows = self._declination_rows()[empty]
+            for component in (
+                self.clear_sky_component,
+                self.shade_component,
+                self.residual_component,
+            ):
+                covered[empty] &= ~np.any(component[rows] != 0, axis=1)
+        return covered
+
     def run(
         self,
         power=8,
@@ -104,8 +128,10 @@ class ShadeAnalysis:
 
         A date is covered when its rounded Cooper declination has a fitted
         row, including rows between observed clear-day declinations. Use
-        ``daily_coverage`` to select the same dates for shade and clear-sky
-        energy totals. All estimates are NaN on uncovered dates.
+        ``reconstruction_coverage`` to select the same dates for shade and
+        clear-sky energy totals. All estimates are NaN on unavailable dates.
+        Each component uses the same overlap map, with midpoint cuts for
+        downsampling and equal-width intervals for upsampling.
         """
         if not self.has_run:
             dn, dt = self.transform_data(power)
@@ -215,14 +241,43 @@ class ShadeAnalysis:
             )
         return plt.gcf()
 
-    def _unroll_normalized_shade_loss(self):
+    @property
+    def unrolled_shade(self):
+        """Legacy diagnostic on the fitted daylight grid, expanded by date.
+
+        Use ``shade_fraction`` for clock-time ratios and annotation eligibility.
+        """
+        if self.shade_component is None or self.clear_sky_component is None:
+            return None
         metric = np.zeros_like(self.shade_component)
-        # cond = ~np.isclose(self.clear_sky_component, 0)
-        cond = self.clear_sky_component >= 0.02 * np.nanquantile(
-            self.clear_sky_component, 0.98
+        clear = self.clear_sky_component
+        cond = (clear > 0) & (clear >= 0.02 * np.nanquantile(clear, 0.98))
+        np.divide(self.shade_component, clear, out=metric, where=cond)
+        return self._unroll_estimate(metric)
+
+    @property
+    def shade_fraction(self):
+        """Fraction of reconstructed clear-sky power lost to shade.
+
+        The matrix follows the corrected clock of ``filled_data_matrix``.
+        Exporting ``shade_detect`` to the handler data frames reverses any
+        time shifts to align flags with the observation clock.
+
+        Assess finite daylight samples with clear power at least 2% of
+        estimated capacity. NaN means unassessed, including night and
+        unavailable dates. Returns None before a fit.
+        """
+        clear, shade = self.clear_sky_estimate, self.shade_estimate
+        if clear is None or shade is None:
+            return None
+        eligible = (
+            self.dh.boolean_masks.daytime
+            & np.isfinite(clear)
+            & np.isfinite(shade)
+            & (clear > 0)
+            & (clear >= 0.02 * self.dh.capacity_estimate)
         )
-        metric[cond] = self.shade_component[cond] / self.clear_sky_component[cond]
-        self.unrolled_shade = self._unroll_estimate(metric)
+        return np.divide(shade, clear, out=np.full(clear.shape, np.nan), where=eligible)
 
     def _unroll_estimate(self, estimate):
         """Expand fitted profiles to daylight bins by calendar date."""
@@ -235,7 +290,7 @@ class ShadeAnalysis:
     def _to_clock(self, unrolled):
         """Resample covered dates only, leaving entire missing columns as NaN."""
         daytime = self.dh.boolean_masks.daytime
-        covered = self.daily_coverage
+        covered = self.reconstruction_coverage
         if covered.all():
             return undo_batch_process(unrolled, daytime)
         result = np.full(daytime.shape, np.nan)
@@ -245,12 +300,8 @@ class ShadeAnalysis:
         return result
 
     def _shade_annotations(self, threshold):
-        if self.unrolled_shade is None:
-            self._unroll_normalized_shade_loss()
-        detected = self._to_clock(self.unrolled_shade) >= threshold
-        return np.ma.array(
-            detected, mask=np.broadcast_to(~self.daily_coverage, detected.shape)
-        )
+        fraction = self.shade_fraction
+        return np.ma.array(fraction >= threshold, mask=~np.isfinite(fraction))
 
     def plot_annotated_polar(
         self,
@@ -264,48 +315,56 @@ class ShadeAnalysis:
     ):
         """Overlay shade detections on the polar plot for covered clear days.
 
-        Uncovered dates have missing ``shade_detect`` flags in both handler
-        data frames and do not contribute to the polar averages.
+        Only eligible ``shade_fraction`` samples contribute to the polar
+        averages. Other samples have missing ``shade_detect`` flags in both
+        handler data frames. The detection threshold ``t`` is inclusive.
+        A bin can have a shade detection even if measured power is missing.
         """
         self.dh.augment_data_frame(self._shade_annotations(t), "shade_detect")
-        fig = self.dh.plot_polar_transform(
-            lat=lat,
-            lon=lon,
-            tz_offset=tz_offset,
-            elevation_round=elevation_round,
-            azimuth_round=azimuth_round,
-            alpha=1,
-        )
-        ax = fig.axes[0]
+        self.dh.augment_data_frame(self.dh.daily_flags.clear, "clear-day")
         detected = self.dh.data_frame[self.dh._flag_key("shade_detect")]
         clear_days = self.dh.data_frame[self.dh._flag_key("clear-day")]
-        pt2 = PolarTransform(
-            detected.astype(float),
-            lat,
-            lon,
-            tz_offset=tz_offset,
-            boolean_selection=clear_days & detected.notna(),
-            normalize_data=False,
+        power = self.dh.data_frame[self.dh.use_column]
+        polar = PolarTransform(
+            power, lat, lon, tz_offset=tz_offset, boolean_selection=clear_days
         )
-
-        pt2.transform(
-            agg_func=np.nanmean,
-            elevation_round=elevation_round,
-            azimuth_round=azimuth_round,
-        )
-        pt2.transformed_data = pt2.transformed_data.round()
-        pt2.transformed_data[np.isclose(pt2.transformed_data, 0)] = np.nan
-        fig = pt2.plot_transformation(ax=ax, cmap="Set1", alpha=0.40, cbar=False)
-        plt.scatter(0, 0, color="red", alpha=0.55, label="detected shade", marker="s")
-        plt.legend()
+        # Use one grid, with independent means for measured power and
+        # eligible detections. Missing values in either layer stay missing.
+        signals = pd.DataFrame({"power": power, "shade": detected.astype(float)})
+        groups = polar._group_by_angle(signals, elevation_round, azimuth_round)
+        means = groups[["power", "shade"]].mean()
+        fig, ax = plt.subplots(figsize=figsize)
+        if means.empty:
+            ax.set_title("No clear-day data above the horizon")
+            return fig
+        grid = means.unstack("azimuth_angle").sort_index(ascending=False)
+        has_power = grid["power"].notna().to_numpy().any()
+        if has_power:
+            sns.heatmap(grid["power"].clip(lower=0), ax=ax, cmap="plasma")
+        majority = grid["shade"] > 0.5
+        if majority.to_numpy().any():
+            sns.heatmap(
+                majority.astype(float).where(majority),
+                ax=ax,
+                cmap="Set1",
+                alpha=0.40,
+                cbar=False,
+            )
+            ax.scatter(
+                [], [], color="red", alpha=0.55, label="detected shade", marker="s"
+            )
+            ax.legend()
+        elif not has_power:
+            ax.set_title("No measured power or shade detections above the horizon")
         return fig
 
     def plot_annotated_heatmap(self, t=0.25, figsize=(12, 6)):
+        """Mark eligible clock samples with ``shade_fraction >= t``."""
         fig = self.dh.plot_heatmap(matrix="filled", figsize=figsize)
         annotate = np.where(self._shade_annotations(t).filled(False), 1.0, np.nan)
         with sns.axes_style("white"):
             plt.imshow(annotate, aspect="auto", cmap="Set1", alpha=0.5)
-            plt.scatter(0, 0, color="red", alpha=0.45, label="detected shade")
+            plt.scatter([], [], color="red", alpha=0.45, label="detected shade")
             plt.legend()
         plt.title("Measured power with shaded periods marked")
         return fig
@@ -358,8 +417,13 @@ class ShadeAnalysis:
         agg_by_azimuth["delta"] = my_round(
             delta_cooper(self.dh.day_index.dayofyear.values), 1
         )
-        # select only clear days
-        agg_by_azimuth = agg_by_azimuth.iloc[self.dh.daily_flags.clear]
+        # Empty masks carry no shape information, even on a flagged clear day.
+        selected = self.dh.daily_flags.clear & self.dh.boolean_masks.daytime.any(axis=0)
+        if not selected.any():
+            raise ValueError(
+                "Shade analysis requires a clear day with daylight samples."
+            )
+        agg_by_azimuth = agg_by_azimuth.iloc[selected]
         agg_by_azimuth = agg_by_azimuth.groupby("delta").mean()
         agg_by_azimuth = agg_by_azimuth.iloc[::-1]
         agg_by_azimuth.columns = np.round(
@@ -444,6 +508,10 @@ def batch_process(data, mask, power=8, scale=None):
         y = data[:, col_ix] * scale
         energy = np.sum(y)
         msk = mask[:, col_ix]
+        if not msk.any():
+            if np.any(y != 0):
+                output[:, col_ix] = np.nan
+            continue
         xs = np.linspace(0, 1, int(np.sum(msk)))
         interp_f = interp1d(xs, y[msk])
         resampled_signal = interp_f(xs_new)
@@ -454,26 +522,56 @@ def batch_process(data, mask, power=8, scale=None):
     return output
 
 
+def _daylight_map(m, n):
+    """Nonnegative overlap weights from m unit cells to n daylight samples."""
+    if n > m:
+        # Subdivide uniformly so the end intervals receive the same share
+        # of a flat signal as the interior intervals at high sampling rates.
+        cuts = np.linspace(0, m, n + 1)[1:-1]
+    else:
+        # In [0, m], the endpoint samples of batch_process are centered at
+        # 0.5 and m - 0.5. Cut halfway between successive native samples.
+        centers = np.linspace(0.5, m - 0.5, n)
+        cuts = (centers[:-1] + centers[1:]) / 2
+    # Each segment between consecutive boundaries belongs to exactly one
+    # source cell and one target interval. Each source column sums to one.
+    edges = np.union1d(np.arange(m + 1), cuts)
+    source = edges[:-1].astype(int)
+    target = np.searchsorted(cuts, edges[:-1], side="right")
+    return csr_matrix((np.diff(edges), (target, source)), shape=(n, m))
+
+
 def undo_batch_process(data, mask, scale=None):
-    if scale is None:
-        scale = 1
-    output = np.zeros_like(mask, dtype=float)
-    xs_old = np.linspace(0, 1, data.shape[0])
-    for col_ix in range(data.shape[1]):
-        # the number of non-zero data points on that day
-        n_pts = np.sum(mask[:, col_ix])
-        # a linear space of n_pts values between 0 and 1
-        xs_new = np.linspace(0, 1, n_pts)
-        # the energy content of each column before the transformation
-        energy = np.sum(data[:, col_ix])
-        # the mapping from the old index to the data
-        interp_f = interp1d(xs_old, data[:, col_ix] / scale)
-        # transform the signal to the new length
-        resampled_signal = interp_f(xs_new)
-        # correct the energy contet
-        resampled_signal = resampled_signal * energy / np.sum(resampled_signal)
-        # insert the data into the daytime index values
-        output[mask[:, col_ix], col_ix] = resampled_signal
+    """Map daylight profiles to the native clock while preserving column sums.
+
+    Both grids use the original sampling interval in hours to convert the
+    sum of a capacity-restored profile to energy. Input and output have the
+    same units. The legacy ``scale`` argument has no effect on those units.
+
+    Downsampling uses midpoint cuts between endpoint-aligned samples.
+    Upsampling uses equal-width target intervals. The daylight mask must
+    specify every slot. With no daylight slots, a zero profile gives a zero day.
+    Any other profile is unavailable and gives a column of NaNs.
+    """
+    data = np.asarray(data)
+    if np.ma.is_masked(mask) or np.any(pd.isna(np.asarray(mask))):
+        raise ValueError("The daylight mask must not contain missing values.")
+    mask = np.asarray(mask, dtype=bool)
+    if data.ndim != 2 or mask.ndim != 2 or data.shape[1] != mask.shape[1]:
+        raise ValueError("Expected two matrices with the same number of days.")
+    if not data.shape[0]:
+        raise ValueError("Expected at least one transformed daylight sample.")
+    output = np.zeros(mask.shape, dtype=float)
+    counts = mask.sum(axis=0)
+    for n in np.unique(counts):
+        days = np.flatnonzero(counts == n)
+        if n == 0:
+            unavailable = np.any(data[:, days] != 0, axis=0)
+            output[:, days[unavailable]] = np.nan
+            continue
+        mapped = _daylight_map(data.shape[0], n) @ data[:, days]
+        day, slot = np.nonzero(mask[:, days].T)
+        output[slot, days[day]] = mapped.T.ravel()
     return output
 
 

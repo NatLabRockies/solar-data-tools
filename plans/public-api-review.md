@@ -4,7 +4,7 @@
 - Review register: public tool
 - Reviewed revision: `e1cd896e6bd86f2fb12bd4c588af4f3a64103e92` (`main` at review time)
 - Branch when this plan was recorded: `cleanup`, at the same revision
-- Last revised: 2026-12-29, SHADE-05 coverage review and closeout
+- Last revised: 2026-12-29, SHADE-01 reconstruction and annotation closeout
 - Status: working document. Implementation requires issue-specific authorization.
 
 ## Purpose and authorization
@@ -96,15 +96,16 @@ their recorded verification requirements remain unchanged.
 
 ### Latest completion status (2026-12-29)
 
-**SHADE-05 is closed.** The calendar coverage correction and regression
-tests are in the `cleanup` working tree based on `7399fa4`, pending the
-owner's commit. Section 3 records the boundary convention. Section 9
-records the scientific review, public API finding and verification of the
-revision. SHADE-01, SHADE-03, QUANT-01 and the remaining native
-decomposition work stay open.
+**SHADE-01 is closed.** The reviewed reconstruction, annotation changes and
+regression tests are in the `cleanup` working tree based on `9161dfa`, pending
+the owner's commit. Section 3 records the sampling conventions and scientific
+evidence. Section 9 records the four public-tool findings and their resolution.
+SHADE-02, SHADE-03, QUANT-01 and the remaining native decomposition work
+stay open.
 
 | Completed work | Commit | Outcome |
 | --- | --- | --- |
+| SHADE-05 | `9161dfa` | Preserved the calendar and marked estimates outside the fitted declination range unavailable. |
 | SHADE-04 | `7399fa4` | Removed the two clear-sky endpoint equalities and added six regression tests. Section 3 records the remaining estimation bias. |
 | DIL-01 | `1895ec4` | Repeated heatmaps preserve both stored signals and the shared handler matrix. The commit includes regression tests for both grids. |
 | CLEAR-01 | `7a1927f`, `9b50945` | Independent daylight-segment traceback, graded state costs by default, optional binary costs, and updated documentation and demo. |
@@ -179,7 +180,7 @@ Empirical choices also require validation.
 | Clear-sky classification — CLEAR-01 | Completed in `7a1927f`, documented in `9b50945`. | `DataHandler.detect_clear_sky` checked against exhaustive paths on short segments and a measured-power fixture. |
 | LFA accounting — LFA-05 | Carry the agreed observed-only accounting, filled fitting vector, partial-day factors, measured-zero handling, and positivity-based admission with existing quality/outage flags. | Equivalent W/Wh and kW/kWh inputs through the handler to fit masks, totals, and Shapley factors. |
 | Native LFA/Dask — LFA-03/LFA-06/LFA-07, DH-07 | Validate the transferred soiling model, distinguish incomplete numerical screening from no soiling, retain accepted snapshots, and remove the Dask duration gate. | Short-record and failed-candidate/refinement cases through direct LFA and per-key Dask reports. |
-| Shading — SHADE-01 | Specify integration weights, endpoint conventions, empty target days, and eligibility through annotation aggregation. | Reconstruction and heatmap/polar outputs preserve energy/additivity where defined and exclude unavailable fractions. |
+| Shading — SHADE-01 | Closed after scientific and public-tool review. | Shared linear reconstruction preserves component energy and additivity. Heatmap, export and polar tests distinguish unassessed samples from negative detections. |
 | Profiling — PROF-01/PROF-02/PROF-03 | Specify Fourier details and physical constraints, migrate the threshold solver, and separate daily-envelope from sample-incidence eligibility. | Default study path on the base install; direct and `estimate_all` orientation calls agree on masks without persistent mutation. |
 | Native quantiles/saved models — PKG-03, QA-02 | Record independent fitting, rearrangement, interaction bases, coefficient evaluation, signed-time behavior, and the agreed retraining migration for legacy artifacts. | Unsorted levels and evaluation before/after the training origin in both consumers; installed-wheel save/load/predict. |
 | Anomaly classifiers — OUT-02 | Apply the agreed configured-round XGBoost fit without early stopping; retain classifier validation data for scoring. | Every supported classifier's public fit path, with base-install and anomaly-extra coverage. |
@@ -3324,97 +3325,105 @@ retirement, and verification. QUANT-01 remains a separate plotting correction.
 
 ### `solardatatools/algorithms/shade.py`
 
-#### SHADE-01 — Resampling applies energy normalization to incompatible components [P2]
+#### SHADE-01 — Resampling applies energy normalization to incompatible components [P2, closed]
 
-- **Coordination with SHADE-04:** establish the forward transform's energy
-  convention before specifying the source integration weights below. Retain
-  the agreed shared linear map. SHADE-04 evaluates the fitted components
-  before this map is applied.
-- **Locations:** ratio construction near line 199; annotation calls near lines
-  237 and 280; component reconstruction near lines 96–106;
-  `undo_batch_process` normalization near line 453.
-- **Finding:** the dimensionless ratio $r=s/c$ is passed through a transformation
-  that preserves column sums. A constant ratio on an $M$-point grid becomes
-  $\widetilde r=(M/n_d)r$ on a day with $n_d$ daylight samples. For $M=256$ and
-  $n_d=144$, a 20% ratio becomes 35.6%, crossing the default 25% threshold.
-  The inverse transform also divides unconditionally by the interpolated column
-  sum. An identically zero shade component produces $0/0$ on daylight entries.
-  A nonzero signed residual with zero total can become undefined or be erased,
-  depending on whether interpolation preserves its zero sum; near cancellation
-  can make this rescaling unstable.
-- **Owner decision, 2026-11-11:** replace per-component renormalization with one
-  shared linear, energy-conserving resampling map for clear sky, shade, and
-  residual, with validation. Retain the current fitted model initially and
-  validate the map against its daylight-grid and corpus conventions.
-  Dimensionless shading fractions require separate treatment.
-- **Proposed correction:** for each day $d$, construct a map
-  $R_d\in\mathbf{R}^{n_d\times M}$ determined by the source/target grids and
-  their sampling measures, independent of component values. Apply the same
-  map to all three components. Thus, for transformed clear sky $c$, shade $s$,
-  and residual $e$,
-  $$
-  R_d(c-s+e)=R_dc-R_ds+R_de.
-  $$
-  Require a nonnegative map to preserve nonnegativity of clear sky and shade.
-  If $a_d$ and $b_d$ are the source and target energy-integration weights,
-  respectively, energy conservation is the linear identity
-  $$
-  b_d^T R_d=a_d^T.
-  $$
-  Specify those weights using the existing transformed-column energy
-  convention, original sampling interval, and units; do not reinterpret the
-  transformed entries as ordinary power samples without the corresponding
-  measure. A bin-overlap map is an implementation candidate, subject to
-  verification of the grid and endpoint conventions. No component-dependent
-  normalization or division by a component sum is needed. An identically zero
-  component maps to zero, and signed residuals with zero or nearly cancelling
-  totals remain well-defined. Do not introduce arbitrary denominator floors
-  or erase a residual merely because its total vanishes.
-- **Empty target-day boundary:** if $n_d=0$, no map into the empty target
-  grid can conserve nonzero source energy. Mark that day's reconstruction
-  unavailable with its reason; do not fabricate zero output and claim energy
-  conservation. Distinguish this from an empty day whose source energy is
-  zero, and specify how each case enters exported totals and plots.
-- **Shading-fraction decision, 2026-11-11:** compute original-grid shading
-  fractions from the resampled components:
-  $$
-  \widetilde r_{d,t}=\frac{(R_ds)_t}{(R_dc)_t},
-  $$
-  restricted to entries with adequate resampled clear-sky power. Use this same
-  fraction for the original-grid heatmap and polar annotations, so their
-  thresholds refer to the reconstructed components. This supersedes the
-  proposal to interpolate the normalized-grid ratio $s/c$. Do not apply energy
-  normalization to a fraction. Specify and validate the low-clear-sky
-  eligibility rule on the target grid; exclude ineligible entries from division
-  rather than stabilize them with an arbitrary denominator floor.
-- **Eligibility propagation, follow-up review:** carry the eligibility mask
-  through thresholding, dataframe export, and polar aggregation. The current
-  path turns low-clear-sky samples into zero fractions/`False` annotations,
-  counting unassessed samples as unshaded. Keep them unavailable and exclude
-  them from aggregation denominators. A Boolean display value alone cannot
-  convey this distinction; retain assessment coverage separately.
-- **Scope and remaining specification:** this changes reconstruction and
-  fraction extraction, not the
-  fitted objective, basis, corpus, or forward transform. Verify compatibility
-  with those existing conventions before adoption; any necessary change to
-  them requires a separately stated proposal. Linearity of reconstruction does
-  not imply exact inversion of resampling or declination-bin aggregation.
-- **Proposed verification:** check the energy identity and component additivity
-  across day lengths and resolutions, using the declared integration weights.
-  Include zero shade, signed zero-total and nearly cancelling residuals, and
-  nonnegative power components. Check finite outputs, exact zero preservation,
-  nonnegativity preservation, and daily/yearly energy consistency. Evaluate
-  reconstructed profiles against the existing daylight-grid and corpus
-  conventions without assuming pointwise equivalence to the old nonlinear
-  normalization. Verify that $s=\alpha c$ gives the fraction $\alpha$ wherever
-  the mapped clear-sky component is eligible. Include varying clear sky and
-  shading fractions for which interpolation of $s/c$ differs from the adopted
-  ratio of mapped components. Check low-clear-sky handling, common fractions
-  through both annotation paths, and annotation thresholds with a consistent
-  physical interpretation.
-  Check that ineligible samples do not reduce reported shaded fractions during
-  polar aggregation. Include days with no target daylight bins and both zero
-  and nonzero source energy; verify unavailable results and coverage reporting.
+**Disposition, 2026-12-29.** The accepted [shade implementation](../solardatatools/algorithms/shade.py)
+applies one linear map to clear sky, shade and signed residual, then computes
+shade fractions on the corrected clock. The SHADE-04 fit, basis and objective
+are unchanged. Section 9 records the scientific and public-tool reviews.
+
+**Original failure.** At `9161dfa`, `undo_batch_process` interpolated each
+component and divided by its interpolated sum to restore the source sum.
+A zero component produced $0/0$. Signed components could vanish or become
+unstable under cancellation. Applying the same normalization to a constant
+20% shade fraction on 256 samples gave 35.6% on 144 daylight samples,
+crossing the default 25% detection threshold.
+
+**Reconstruction.** For $M$ source cells of width one on $[0,M]$ and
+$n$ retained daylight samples, each entry of $R\in\mathbf{R}^{n\times M}$
+is the length of overlap between a target interval and a source cell.
+The outer boundaries stay at $0$ and $M$.
+
+- For $n=1$, the single target sample receives the entire sum.
+- For $1<n\le M$, place samples at
+  $t_j=1/2+j(M-1)/(n-1)$ for $j=0,\ldots,n-1$ and cut at the midpoints
+  of consecutive samples. These locations match the endpoint convention
+  in `batch_process`. Equal grids give the identity.
+- For $n>M$, cut at $jM/n$. Equal-width intervals preserve a flat profile
+  through the round trip and prevent amplification at the first and last
+  samples.
+
+For $n>0$, the target intervals partition each source cell. Thus $R\geq0$,
+$\mathbf{1}_n^T R=\mathbf{1}_M^T$ and
+
+$$
+R(c-s+e)=Rc-Rs+Re.
+$$
+
+For a positive interpolated sum, the forward transform preserves the
+capacity-normalized sample sum.
+After restoring capacity, the integration weight on **both** grids is the
+native interval $\Delta t$ in hours. For a component $x$ in kW, daily
+energy in kWh is $\Delta t\,\mathbf{1}_n^T Rx=\Delta t\,\mathbf{1}_M^T x$.
+No division by a component sum is needed.
+
+**Coverage.** `daily_coverage` retains the SHADE-05 fitted-row rule.
+`reconstruction_coverage` selects common dates for clock-time energy
+totals. An empty daylight mask contributes no fit observations. On a
+fitted date with no daylight slots, all estimates are zero if all three
+profiles are identically zero. Otherwise all estimates are unavailable,
+including when a nonzero residual sums to zero. Neither case has eligible
+annotations. `undo_batch_process` rejects missing mask entries.
+
+**Annotations.** `shade_fraction` is $(Rs)_t/(Rc)_t$ on the corrected
+clock of `filled_data_matrix`. Eligible samples require daylight, finite
+reconstructed shade and clear power, and positive clear power at least
+2% of estimated capacity. Other fractions are NaN. `unrolled_shade`
+remains a diagnostic on the transformed grid.
+
+The heatmap and polar plot use the same inclusive cutoff (default 25%).
+Export of `shade_detect` to both handler data frames reverses time shifts
+and preserves unassessed samples as missing. The polar plot groups
+measured power and flags on a common angular grid for clear days. Each
+mean uses its own available observations. A bin is marked when more than
+half its assessed samples meet the cutoff, even if measured power is
+missing in that bin.
+
+**Scientific evidence.** The local `studies/shade-01/` study compared
+reconstruction methods with the six SHADE-04 free-endpoint fits and masks
+held fixed. A separate round trip used all 730 dates per synthetic system
+and skipped fitting and aggregation. The table reports the share of AC
+energy shifted between intervals, $\sum|\hat p-p|/(2\sum p)$, pooled over
+those dates. The factor of two counts each transfer once.
+
+| Synthetic system | Historical (`9161dfa`) | Equal-width cuts | Midpoint cuts |
+| --- | ---: | ---: | ---: |
+| South, 5 min | 0.0041% | 0.1949% | 0.0171% |
+| Equal east/west, 5 min | 0.0044% | 0.1664% | 0.0200% |
+| Morning obstruction, 5 min | 0.0262% | 0.2146% | 0.0467% |
+| South, 15 min | 0.0099% | 1.0468% | 0.0470% |
+
+The historical nonlinear inverse gave the closest AC round trip. Among
+the two linear maps, midpoint cuts reduced error in all four cases.
+At 15 minutes, switching from equal-width to midpoint cuts reduced RMS
+error from 1.435% to 0.086% of capacity. The summed absolute error at the
+first and last samples fell from 0.100% to 0.013% of total AC energy.
+
+Across the six fits and 5,344 covered system-days, midpoint cuts shifted
+0.0151–0.0251% of fitted net energy relative to `9161dfa`. The change in
+net power reached 0.55% of capacity. At 15 minutes, 2.03% of fitted
+**shade** energy moved between intervals. A small redistribution of net
+energy alone cannot establish annotation stability. The revised map
+preserved zero residuals on all 206 system-days where the historical
+inverse produced 17,619 undefined daylight values.
+
+**Limits.** The six fits covered downsampling from 256 entries to 38–169
+daylight samples. For a flat signal sampled at 40 points, the round trip
+with midpoint cuts returns 58.9% of the original endpoint value. The
+tested PV profiles taper toward the edges. The comparison measures
+compatibility with the forward transform and continuity with earlier
+results. The physical losses at the two measured sites remain unknown.
+General calibration and strongly truncated profiles remain open.
 
 #### SHADE-02 — Basic package import eagerly loads the shading corpus [P2]
 
@@ -3539,7 +3548,8 @@ reconstruction, annotations and annual model values.
   until all three fitted components are available, then a Boolean mask
   aligned with `dh.day_index`. The full calendar is preserved. Uncovered
   dates have all-NaN columns for clear sky, shade, net power and residual.
-  Use the same covered dates for both energy totals in a loss fraction.
+  SHADE-01 adds `reconstruction_coverage` for selecting the same dates for
+  both energy totals when a fitted date has no daylight samples.
 - **Annual energy.** `analyze_yearly_energy` interpolates linearly at the
   unrounded angle between fitted rows. An angle just outside the grid
   that rounds to an endpoint receives that endpoint's value. All other
@@ -3551,9 +3561,9 @@ reconstruction, annotations and annual model values.
   In both data frames, missing `shade_detect` flags distinguish unavailable
   dates from assessed dates with no detected shade.
 
-The SHADE-04 estimator is unchanged. SHADE-01 retains responsibility for
-resampling components and computing fractions within covered dates.
-SHADE-03 retains responsibility for reuse of cached fits.
+SHADE-01 specifies component resampling and fraction eligibility within
+covered dates. The SHADE-04 estimator is unchanged. Reuse of cached fits
+remains open under SHADE-03.
 
 ### `solardatatools/algorithms/soiling.py`
 
@@ -4639,6 +4649,7 @@ tests, installations, or experiments.
   raw-handler mask coordinates after splitting
   (OUT-05), dimension-changing regression overrides (OUT-06), quality-score
   semantics (QUALITY-01), and zero/signed shading components (SHADE-01).
+  The SHADE-01 regressions are complete. Section 9 records their results.
 - No Dask test suite was identified in the review. Option forwarding, pagination,
   schema parsing, and cluster ownership can be tested with local substitutes;
   live cloud execution is not required for those contracts.
@@ -6673,16 +6684,17 @@ register.
 ### 2026-12-29 — SHADE-05 closed after review
 
 - **Owner decision.** The owner approved the rounded-declination rule in
-  Section 3 and the regression tests, then accepted the revised correction
-  for commit. The working tree is based on SHADE-04 commit `7399fa4`.
+  Section 3 and the regression tests, then committed the revised correction
+  in `9161dfa`.
 - **Scientific review passed.** The independent CLARABEL run of the
   2022–23 Phoenix south control retained all 730 dates. Of 568 covered
   dates, 28 fell just outside the $-21^\circ$ to $+22^\circ$ interpolation
   range and rounded to an endpoint. All four estimates were unavailable
   on the remaining 162 dates. Reconstructed loss was 1.87762%, compared
   with 1.87761% on the saved daylight grid. Annual interpolation, heatmap
-  and polar checks passed. Each handler data frame contained 46,656 missing
-  shade flags (162 days at 288 samples per day).
+  and polar checks passed. At that revision each handler data frame contained
+  46,656 missing shade flags (162 days at 288 samples per day). SHADE-01
+  also masks unassessed intervals within covered dates.
 - **Public API review.** Masked daily and subdaily exports passed checks
   in both clock frames and with MultiIndex columns. The reviewer found one
   P3 issue. After a failed solve, `daily_coverage` reported seven of nine
@@ -6699,3 +6711,47 @@ register.
   245 full-suite tests passing before the P3 revision. The revised checkpoint
   passed 29 focused tests and 246 full-suite tests. Both full runs skipped
   one optional Dask test. Ruff lint, formatting and diff checks passed.
+
+### 2026-12-29 — SHADE-01 closed after scientific and public-tool review
+
+**Owner decision.** The owner approved the midpoint-cut map and annotation
+eligibility work, then selected equal-width overlap for upsampling after
+the first public-tool review. The reviewed changes are based on `9161dfa`
+and await the owner's commit. SHADE-03 remains separate.
+
+**Scientific review passed for downsampling.** The independent reviewer
+constructed the overlap matrices in integer coordinates and reproduced the
+four synthetic round trips and all six fixed-fit comparisons in Section 3.
+The largest daily component energy discrepancy was $2.2\times10^{-14}$ kWh.
+The final package replay matched the study's component estimates within
+$10^{-14}$ of capacity across all 5,344 covered system-days. Eligibility
+and detection flags agreed with independent calculations on those dates.
+
+**First public-tool review.** All 258 tests passed with one optional Dask
+skip. The reviewer identified two P2 and two P3 findings. The owner
+authorized all four corrections and regression tests.
+
+| Finding | Resolution and verification |
+| --- | --- |
+| P2 · Upsampling amplified endpoints | At one minute, a 1.5% input became 2.86% of capacity and crossed the 2% eligibility cutoff. Equal-width overlap restored it to 1.504%. At one second the endpoint fell from 127.8% to 1.506%. Regressions cover sampling intervals of 60, 10 and 1 seconds. |
+| P2 · Missing power hid polar detections | A missing measurement removed an eligible detection at 56° elevation and 184° azimuth. Grouping both signals on the union of angle bins with separate denominators preserved the detection and its position. |
+| P3 · Clock description | The `shade_fraction` docstring identifies the corrected clock. Regression checks verify that export reverses shifts for both flags and eligibility while the fraction matrix stays aligned with filled power. |
+| P3 · Missing daylight mask entries | `undo_batch_process` validates the mask before Boolean conversion. The reviewer verified rejection of NaN, masked values, nullable Boolean missing values and `None`. |
+
+**Final public-tool review passed with no findings.** The reviewer confirmed
+all four corrections and checked 119 reconstruction geometries against
+independent overlap calculations
+(maximum weight discrepancy $3.42\times10^{-14}$). All 48 standalone
+polar-transform configurations matched `9161dfa` exactly. Checks also
+covered sparse and absent eligibility, missing background power, repeated
+plots, MultiIndex columns, clock correction and the standalone polar cache.
+The reviewer reproduced a pre-existing polar plotting limitation with
+pandas nullable numeric dtypes on both revisions. It remains outside SHADE-01.
+
+**Verification.** The [resampling tests](../tests/solardatatools/test_shade_resampling.py)
+cover geometry, units, daily energy, additivity, zero and cancelling
+profiles, and ratios after mapping. The [coverage tests](../tests/solardatatools/test_shade_coverage.py)
+cover empty daylight masks, heatmaps, data-frame export and polar bins.
+Both the implementation and independent review runs passed 265 tests with
+one skip for unavailable Dask. Ruff lint, formatting and `git diff --check`
+passed. The four source and test files match the final reviewed hashes.

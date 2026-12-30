@@ -61,7 +61,8 @@ class PolarTransform:
             normed_data.loc[day] = power_normed
         return normed_data
 
-    def transform(self, elevation_round=1, azimuth_round=2, agg_func="mean"):
+    def _group_by_angle(self, values, elevation_round, azimuth_round):
+        """Group aligned signals on the union of their observed angle bins."""
         # Solar position subroutine requires TZ-aware time stamps or UTC time
         # stamps, but we typically have non-TZ-aware local time, without DST
         # shifts (which is the most natural for solar data). So, step 1 is to
@@ -71,11 +72,12 @@ class PolarTransform:
         solpos = get_solarposition(times, self.lat, self.lon)
         # reset the time from UTC to local
         solpos.index = self.data.index
-        # join the calculated angles with the power measurments
+        # A signal can be observed where another is missing. Keep the row
+        # for aggregation and let each column supply its own denominator.
         triples = solpos[["apparent_elevation", "azimuth"]].join(
-            self.normed_data.loc[self.bix]
+            values.loc[self.bix].dropna(how="all"), how="inner"
         )
-        triples = triples.dropna()
+        triples = triples.dropna(subset=["apparent_elevation", "azimuth"])
         # cut off all the entries corresponding to the sun below the horizon
         triples = triples[triples["apparent_elevation"] >= 0]
         # a function for rounding to the nearest integer c (e.g. 2, 5, 10...)
@@ -88,8 +90,12 @@ class PolarTransform:
             triples["apparent_elevation"], elevation_round
         )
         triples["azimuth_angle"] = my_round(triples["azimuth"], azimuth_round)
-        # group by bins
-        grouped = triples.groupby(["azimuth_angle", "elevation_angle"])
+        return triples.groupby(["azimuth_angle", "elevation_angle"])
+
+    def transform(self, elevation_round=1, azimuth_round=2, agg_func="mean"):
+        grouped = self._group_by_angle(
+            self.normed_data.to_frame(), elevation_round, azimuth_round
+        )
         # calculation aggregation function for each bin
         grouped = grouped.agg(agg_func)
         # remove other columns
