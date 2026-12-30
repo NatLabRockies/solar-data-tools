@@ -2467,23 +2467,50 @@ class DataHandler:
     ):
         """Plot daily power on the dilated grid.
 
+        Call ``run_pipeline`` with your chosen settings first to prepare the
+        observations and daylight bounds. If the pipeline recorded unavailable
+        final daylight, the plot is recorded as skipped and returns ``None``.
+
+        By default, take the median at each sample for the same month and
+        day across years. Omit February 29 and leave unobserved dates missing.
+        With ``aggregate=False``, plot up to 365 consecutive days after ``skip``.
+        Use this option for matrix inputs without calendar dates.
+
         Display electrical power in kW by default, or request W or kW with
         ``units``. Custom input labels are displayed on their original scale.
         """
         if self._ran_pipeline and not self._stage_usable("final daylight"):
             self._record_stage("Bundt plot", "skipped", "Requires final daylight.")
             return
+        analysis = getattr(self, "daytime_analysis", None)
+        bounds = (
+            getattr(analysis, "sunrise_estimates", None),
+            getattr(analysis, "sunset_estimates", None),
+        )
+        if (
+            self.raw_data_matrix is None
+            or not self.raw_data_matrix.size
+            or any(
+                np.shape(bound) != (self.raw_data_matrix.shape[1],)
+                or not np.isfinite(bound).all()
+                for bound in bounds
+            )
+        ):
+            raise ValueError(
+                "Call run_pipeline with your chosen settings before plot_bundt "
+                "to prepare observations and daily sunrise and sunset estimates."
+            )
+        if aggregate and (
+            self.day_index is None
+            or len(self.day_index) != self.raw_data_matrix.shape[1]
+        ):
+            raise ValueError(
+                "Calendar aggregation requires a date for each day. "
+                "Use aggregate=False for data without dates."
+            )
         if units is None:
             units = "kW" if self.power_units in POWER_TO_W else self.power_units
         scale = unit_scale(self.power_units, units, POWER_TO_W)
-
-        # Ensure sunrise/sunset analysis has been run
-        if (
-            not hasattr(self, "daytime_analysis")
-            or self.daytime_analysis.sunrise_estimates is None
-        ):
-            print("Estimating sunrise and sunset times...")
-            self.run_pipeline(sunrise_sunset=True)
 
         # Apply time dilation
         dilation = Dilation(self, matrix="raw", nvals_dil=101)

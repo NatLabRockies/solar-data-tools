@@ -214,14 +214,10 @@ class OutagePipeline:
         solver_quantiles=None,
         num_harmonics=None,
     ):
-        """
-        This function fits the first part of the model and compute the intermediate results for the training set
-        :param multidata: This object contains all information about the sites, if the data haven't been diluated yet
-        and self.ndil is given the function start by diluating the data.
-        :type multidata: MultiDataHandler
-        :param param: Dictionnary of every possible parameters for the learning step: weight_quantiles, quantiles,
-        solver_quantiles, num_harmonics,client.
-        :type param: dict
+        """Fit site quantiles and transform the training and failure data.
+
+        If needed, dilate ``multidata`` using the configured samples per day.
+        Non-None keyword arguments override the corresponding quantile settings.
         """
 
         if (
@@ -409,13 +405,16 @@ class OutagePipeline:
         residual_model=None,
         train_size=None,
     ):
+        """Fit the three stages locally and return the classifier scores.
+
+        The ``client`` argument is retained for compatibility and is unused.
+        """
         self.fit_quantiles(
             mutlidata,
             weight_quantiles=weight_quantiles,
             quantiles=quantiles,
             solver_quantiles=solver_quantiles,
             num_harmonics=num_harmonics,
-            client=client,
         )
         self.fit_linear(
             nlag=nlag,
@@ -427,15 +426,13 @@ class OutagePipeline:
         return self.fit_residuals(residual_model=residual_model, train_size=train_size)
 
     def predict_quantiles(self, multidata):
+        """Transform each prediction site with its fitted quantiles.
+
+        Clear the previous prediction before processing new data. Store the
+        new site matrices only after all transforms succeed.
         """
-        This function computes the transform data and load the intermediate result for the test set.
-        :param multidata: This object contains all information about the sites, if the data haven't been diluated yet
-        and self.ndil is given the function start by diluating the data.
-        :type multidata: MultiDataHandler
-        :param param: Dictionnary of every possible parameters for the learning step: weight_quantiles, quantiles,
-        solver_quantiles, num_harmonics.
-        :type param: dict
-        """
+        self.quantile_test = None
+        self.residuals_test = None
 
         if (
             multidata.dil_mat is not None
@@ -459,6 +456,7 @@ class OutagePipeline:
         elif multidata.target is None and self.target is None:
             raise ValueError("No target given")
 
+        quantile_test = {}
         for key in multidata.dil_mat:
             full_array, start_index = full_signal(
                 multidata.common_days,
@@ -467,11 +465,12 @@ class OutagePipeline:
                 self.ndil,
             )
             time_index = np.arange(start_index, len(full_array) + start_index)
-            self.quantile_test[key] = reconstruct_signal(
+            quantile_test[key] = reconstruct_signal(
                 self.spqs[key].transform(full_array, y=time_index),
                 multidata.common_days,
                 self.ndil,
             )
+        self.quantile_test = quantile_test
 
     def predict_linear(self):
         """
@@ -499,17 +498,12 @@ class OutagePipeline:
         self.residuals_test = (y_flat - X_flat @ self.linear_coeff).reshape(y.shape)
 
     def predict_residuals(self):
-        """
-        Finaly this function takes the residuals computed in the prevous step and predict the different case.
-        :param param: Dictionnary of every possible parameters for the learning step: model_residuals, train_size.
-        :type param: dict
-        """
-        X = np.concat([self.residuals_train, self.residuals_failure])
-        X = self.preprocess.transform(X)
-        y = self.residual_model.predict(X)
-        return y
+        """Classify the daily residuals from the latest ``predict_linear`` call."""
+        X = self.preprocess.transform(self.residuals_test)
+        return self.residual_model.predict(X)
 
     def predict(self, multidata):
+        """Return one outage prediction per day in ``multidata.common_days``."""
         self.predict_quantiles(multidata)
         self.predict_linear()
         return self.predict_residuals()

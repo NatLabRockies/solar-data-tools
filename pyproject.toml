@@ -79,6 +79,7 @@ dask = [
     "dask==2024.5.2", # to match provided sdt docker image
     "distributed==2024.5.2", # to match provided sdt docker image
     "dask-cloudprovider[all]==2022.10.0",
+    "boto3", # for the S3 data plug
     "graphviz", # for local task graph visualization
     "bokeh" # for local task graph visualization
     ]

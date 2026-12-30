@@ -4,7 +4,5 @@ WORKDIR /root
 RUN mkdir sdt
 WORKDIR /root/sdt
 
-RUN pip install solar-data-tools[dask]
-
-# For the s3 dataplug
-RUN pip install boto3==1.34.131
+# Resolve the image's boto3 pin together with the Dask cloud dependencies.
+RUN pip install "solar-data-tools[dask]" "boto3==1.34.131"

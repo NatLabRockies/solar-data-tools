@@ -151,16 +151,22 @@ if __name__ == "__main__":
         region_name=AWS_DEFAULT_REGION,
         environment=ENVIRONMENT,
     )
-    # Dask Local Client Initialization
-    client = client_setup.init_client()
+    try:
+        with client_setup.init_client() as client:
+            dask_tool = Runner(client=client, output_path=RESULT_DIR)
+            dask_tool.set_up(
+                KEYS, data_plug=data_plug, fix_shifts=True, verbose=VERBOSE
+            )
 
-    # Dask Tool initialization and set up
-    dask_tool = Runner(client=client, output_path=RESULT_DIR)
-    dask_tool.set_up(KEYS, data_plug=data_plug, fix_shifts=True, verbose=VERBOSE)
+            time_stamp = strftime("%Y%m%d-%H%M%S")
 
-    time_stamp = strftime("%Y%m%d-%H%M%S")
-
-    # Dask Tool Task Compute and shutdown client
-    output_html = f"new_rev_far_dask-report_{WORKERS}w-{THREADS}t-{time_stamp}.html"
-    output_csv = f"new_rev_far_summary_report_{WORKERS}w-{THREADS}t-{time_stamp}.csv"
-    dask_tool.get_result(dask_report=output_html, summary_report=output_csv)
+            output_html = (
+                f"new_rev_far_dask-report_{WORKERS}w-{THREADS}t-{time_stamp}.html"
+            )
+            output_csv = (
+                f"new_rev_far_summary_report_{WORKERS}w-{THREADS}t-{time_stamp}.csv"
+            )
+            dask_tool.get_result(dask_report=output_html, summary_report=output_csv)
+    finally:
+        if client_setup.cluster is not None:
+            client_setup.cluster.close()

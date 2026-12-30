@@ -212,7 +212,9 @@ def test_final_daylight_failure_keeps_aligned_extra_matrices(
     plt.close(handler.plot_heatmap())
     handler.detect_clear_sky(loss_correction=False)
     assert handler.plot_bundt() is None
-    assert _report(handler)["stage outcomes"]["clear sky"]["status"] == "skipped"
+    outcomes = _report(handler)["stage outcomes"]
+    assert outcomes["clear sky"]["status"] == "skipped"
+    assert outcomes["Bundt plot"]["status"] == "skipped"
 
 
 def test_provisional_failure_skips_filling_and_preserves_observations(

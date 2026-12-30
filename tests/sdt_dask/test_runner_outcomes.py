@@ -1,6 +1,7 @@
 import json
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pandas as pd
@@ -32,9 +33,6 @@ def test_runner_retains_partial_results_and_serializes_outcomes(tmp_path, monkey
                 result=lambda: result.compute(scheduler="synchronous")
             )
 
-        def shutdown(self):
-            pass
-
     monkeypatch.setattr(SunriseSunset, "run_optimizer", failed_daylight)
     monkeypatch.setattr(runner, "performance_report", lambda path: nullcontext())
     job = runner.Runner(Client(), str(tmp_path))
@@ -62,6 +60,37 @@ def test_runner_retains_partial_results_and_serializes_outcomes(tmp_path, monkey
         ]
         == "failed"
     )
+
+
+@pytest.mark.parametrize("failure", [None, "compute", "result", "csv", "report"])
+def test_runner_leaves_client_and_cluster_open(tmp_path, monkeypatch, failure):
+    client = Mock()
+    result = pd.DataFrame({"power": [1]})
+    client.compute.return_value.result.return_value = result
+    error = RuntimeError(failure)
+    if failure == "compute":
+        client.compute.side_effect = error
+    elif failure == "result":
+        client.compute.return_value.result.side_effect = error
+    elif failure == "csv":
+        monkeypatch.setattr(result, "to_csv", Mock(side_effect=error))
+
+    @contextmanager
+    def report(path):
+        yield
+        if failure == "report":
+            raise error
+
+    monkeypatch.setattr(runner, "performance_report", report)
+    job = runner.Runner(client, str(tmp_path))
+    job.df_results = object()
+    with pytest.raises(RuntimeError, match=failure) if failure else nullcontext():
+        job.get_result()
+
+    client.shutdown.assert_not_called()
+    client.close.assert_not_called()
+    client.cluster.close.assert_not_called()
+    client.cluster.shutdown.assert_not_called()
 
 
 def test_runner_retains_report_after_input_exception(monkeypatch):

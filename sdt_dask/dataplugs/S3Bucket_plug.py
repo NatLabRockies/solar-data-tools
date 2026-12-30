@@ -69,19 +69,10 @@ class S3Bucket(DataPlug):
         return self.df
 
     def _pull_keys(self) -> list:
-        """
-        Retrieves a list of file keys from the specified S3 bucket.
-
-        :return: A list of strings representing the file keys without their extensions. (type: list)
-        """
-        KEYS = []
-
+        """Return full object keys from all pages, or an empty list for an empty bucket."""
         s3_client = self._create_s3_client()
-        objects = s3_client.list_objects_v2(Bucket=self.bucket_name)
-
-        if "Contents" in objects:
-            for item in objects["Contents"]:
-                filename = item["Key"]
-                KEYS.append(filename)
-
-        return KEYS
+        paginator = s3_client.get_paginator("list_objects_v2")
+        keys = []
+        for page in paginator.paginate(Bucket=self.bucket_name):
+            keys.extend(item["Key"] for item in page.get("Contents", []))
+        return keys

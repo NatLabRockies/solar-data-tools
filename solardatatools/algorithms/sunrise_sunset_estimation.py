@@ -363,6 +363,12 @@ class SunriseSunset:
             return
 
     def calculate_errors(self):
+        """Return measured and estimated RMSE in hours, omitting missing values.
+
+        Solar noon is the midpoint of each day's sunrise and sunset. Both
+        events must be available for the reference and the series being
+        evaluated. A metric with no valid residuals is NaN.
+        """
         if self.true_times is not None:
             sr_true = self.true_times["sunrise times"].values
             ss_true = self.true_times["sunset times"].values
@@ -375,19 +381,16 @@ class SunriseSunset:
         r_ss_e = ss_true - self.sunset_estimates
         r_tt_m = np.r_[r_sr_m, r_ss_m]
         r_tt_e = np.r_[r_sr_e, r_ss_e]
-        r_sn_m = np.nanmean([sr_true, ss_true]) - np.nanmean(
-            [self.sunrise_measurements, self.sunset_measurements]
-        )
-        r_sn_e = np.nanmean([sr_true, ss_true]) - np.nanmean(
-            [self.sunrise_estimates, self.sunset_estimates]
-        )
+        r_sn_m = (r_sr_m + r_ss_m) / 2
+        r_sn_e = (r_sr_e + r_ss_e) / 2
         r_dh_m = (ss_true - sr_true) - (
             self.sunset_measurements - self.sunrise_measurements
         )
         r_dh_e = (ss_true - sr_true) - (self.sunset_estimates - self.sunrise_estimates)
 
         def rmse(residual):
-            return np.sqrt(np.mean(np.power(residual[~np.isnan(residual)], 2)))
+            valid = residual[~np.isnan(residual)]
+            return np.sqrt(np.mean(valid**2)) if valid.size else np.nan
 
         results_array = np.array(
             [

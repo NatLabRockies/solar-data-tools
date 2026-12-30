@@ -18,13 +18,13 @@ from solardatatools._reporting import format_outcomes, pipeline_error
 
 
 class Runner:
-    """A class to run the SolarDataTools pipeline on a Dask cluster.
-    Will handle invalid data keys and failed datasets.
+    """Run the Solar Data Tools pipeline using a caller-owned Dask client.
 
-    :param keys:
-        data_plug (:obj:`DataPlug`): The data plug object.
-        client (:obj:`Client`): The Dask client object.
-        output_path (str): The path to save the results.
+    The caller manages the client and cluster lifetime, including cleanup
+    after a failed run.
+
+    :param client: Dask client used to compute the results.
+    :param output_path: Directory for the reports.
     """
 
     def __init__(self, client, output_path="../results/"):
@@ -188,6 +188,7 @@ class Runner:
     def get_result(
         self, dask_report="dask-report.html", summary_report="summary_report.csv"
     ):
+        """Compute and save both reports, leaving the client and cluster open."""
         # test if the filepath exist, if not create it
         time_stamp = strftime("%Y%m%d-%H%M%S")
         if not os.path.exists(self.output_path):
@@ -210,5 +211,3 @@ class Runner:
                     }
                 )
             df.to_csv(self.output_path + "/" + f"{time_stamp}-" + summary_report)
-
-        self.client.shutdown()

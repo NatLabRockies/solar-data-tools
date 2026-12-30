@@ -438,9 +438,9 @@ def _prepare_bundt_data(dilated_matrix, dates, *, aggregate, skip):
         valid_day_index = dates[valid_days_mask]
         valid_matrix = dilated_matrix[:, valid_days_mask]  # shape: (101, N')
 
-        # Create 365-day vector for day-of-year (1–365, excluding Feb 29)
-        doy = np.copy(valid_day_index.dayofyear.to_numpy())
-        doy[doy > 59] -= 1  # adjust for removed Feb 29
+        # Map March–December in leap years to their nonleap calendar positions.
+        doy = valid_day_index.dayofyear.to_numpy(copy=True)
+        doy[valid_day_index.is_leap_year & (valid_day_index.month > 2)] -= 1
 
         # Aggregate using nanmedian for robustness to missing data
         data_for_bundt = np.zeros((365, dilated_matrix.shape[0]))

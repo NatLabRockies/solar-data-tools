@@ -312,6 +312,93 @@ def test_handler_capacity_plot_converts_fitted_components_to_power(
         plt.close(fig)
 
 
+@pytest.mark.parametrize(
+    "years, expected_power",
+    [
+        ([2023], [10, 20, 30]),
+        ([2024], [12, 24, 36]),
+        ([2023, 2024], [11, 22, 33]),
+    ],
+)
+def test_bundt_aggregates_by_calendar_date(monkeypatch, years, expected_power):
+    daily = pd.Series(
+        [10, 20, 30, 12, 999, 24, 36],
+        index=pd.to_datetime(
+            [
+                "2023-02-28",
+                "2023-03-01",
+                "2023-12-31",
+                "2024-02-28",
+                "2024-02-29",
+                "2024-03-01",
+                "2024-12-31",
+            ]
+        ),
+    )
+    daily = daily[daily.index.year.isin(years)]
+    raw = np.zeros((24, len(daily)))
+    raw[7:17] = daily.to_numpy()
+    handler = DataHandler(raw_data_matrix=raw)
+    handler.power_units = "W"
+    handler.day_index = daily.index
+    handler.daytime_analysis = SimpleNamespace(
+        sunrise_estimates=np.full(len(daily), 7),
+        sunset_estimates=np.full(len(daily), 17),
+    )
+    monkeypatch.setattr(
+        "solardatatools.data_handler.plot_bundt_cake", lambda data, **kwargs: data
+    )
+
+    plotted = handler.plot_bundt(units="W")
+
+    expected = np.full((365, 101), np.nan)
+    # February 28, March 1 and December 31, with a final overnight bin.
+    expected[[58, 59, 364], :-1] = np.array(expected_power)[:, None]
+    expected[[58, 59, 364], -1] = 0
+    np.testing.assert_allclose(plotted, expected)
+
+
+@pytest.mark.parametrize("missing", ["analysis", "sunrise", "sunset", "raw", "day"])
+def test_bundt_requires_preprocessing(prepared_handler, monkeypatch, missing):
+    handler = prepared_handler
+    handler.daytime_analysis = SimpleNamespace(
+        sunrise_estimates=np.full(3, 7), sunset_estimates=np.full(3, 17)
+    )
+    if missing == "analysis":
+        handler = DataHandler(raw_data_matrix=handler.raw_data_matrix)
+    elif missing == "raw":
+        handler.raw_data_matrix = None
+    elif missing == "day":
+        handler.daytime_analysis.sunset_estimates = np.array([17, np.nan, 17])
+    else:
+        setattr(handler.daytime_analysis, f"{missing}_estimates", None)
+
+    def unexpected_run(*args, **kwargs):
+        pytest.fail("plot_bundt started the pipeline")
+
+    monkeypatch.setattr(handler, "run_pipeline", unexpected_run)
+    analysis = handler.daytime_analysis
+    with pytest.raises(ValueError, match="run_pipeline"):
+        handler.plot_bundt(units="W")
+    assert handler.daytime_analysis is analysis
+    assert not handler._ran_pipeline
+    assert handler._stage_outcomes == {}
+
+
+def test_bundt_needs_dates_only_for_aggregation(prepared_handler, monkeypatch):
+    handler = prepared_handler
+    handler.day_index = None
+    handler.daytime_analysis = SimpleNamespace(
+        sunrise_estimates=np.full(3, 7), sunset_estimates=np.full(3, 17)
+    )
+    monkeypatch.setattr(
+        "solardatatools.data_handler.plot_bundt_cake", lambda data, **kwargs: data
+    )
+    with pytest.raises(ValueError, match="aggregate=False"):
+        handler.plot_bundt()
+    assert handler.plot_bundt(aggregate=False).shape == (365, 101)
+
+
 def test_handler_bundt_renders_with_daylight_bounds(prepared_handler):
     handler = prepared_handler
     handler.daytime_analysis = SimpleNamespace(
