@@ -7,6 +7,7 @@ This module is for analyzing shade losses in unlabeled power data
 # ruff: noqa: E731
 
 import warnings
+from threading import Lock as _Lock
 
 import numpy as np
 import pandas as pd
@@ -31,9 +32,32 @@ Qr = Q[:, :RANK]
 LAMBD = np.loadtxt(FP / "fixtures" / "eigvals.txt")
 LAMBDr = LAMBD[:RANK]
 MU = np.loadtxt(FP / "fixtures" / "mu.txt")
-DATA_CORPUS = pd.read_csv(
-    FP / "fixtures" / "transformed_data_corpus.zip", index_col=np.arange(4)
-)
+
+DATA_CORPUS: pd.DataFrame
+_corpus_lock = _Lock()
+
+
+def _load_data_corpus():
+    """Share one corpus between class-specific PCA and direct module access."""
+    global DATA_CORPUS
+    # Bind the public attribute only after a successful read. Concurrent
+    # first requests must not parse separate copies of the archive.
+    with _corpus_lock:
+        if "DATA_CORPUS" not in globals():
+            DATA_CORPUS = pd.read_csv(
+                FP / "fixtures" / "transformed_data_corpus.zip", index_col=np.arange(4)
+            )
+        return DATA_CORPUS
+
+
+def __getattr__(name):
+    if name == "DATA_CORPUS":
+        return _load_data_corpus()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted({*globals(), "DATA_CORPUS"})
 
 
 def _shade_basis(mu, lambd, q_mat):
@@ -732,6 +756,12 @@ def delta_cooper(day_of_year):
 
 
 def make_class_parameters(az_max=None, az_min=None, tl_max=None, tl_min=None, rank=6):
+    """Compute PCA parameters for the selected azimuth and tilt range.
+
+    The first call or direct access to ``shade.DATA_CORPUS`` loads the shared
+    DataFrame. Ordinary shade fits use the packaged basis and skip this read.
+    """
+    corpus = _load_data_corpus()
     query = []
     if az_max is not None:
         query.append("az <= {}".format(az_max))
@@ -742,10 +772,10 @@ def make_class_parameters(az_max=None, az_min=None, tl_max=None, tl_min=None, ra
     if tl_min is not None:
         query.append("tl >= {}".format(tl_min))
     if len(query) == 0:
-        data = DATA_CORPUS.values
+        data = corpus.values
     else:
         query = " & ".join(query)
-        data = DATA_CORPUS.query(query).values
+        data = corpus.query(query).values
     mu = np.average(data, axis=0)
     data_tilde = data - mu
     cov = data_tilde.T @ data_tilde / data_tilde.shape[0]
@@ -755,3 +785,7 @@ def make_class_parameters(az_max=None, az_min=None, tl_max=None, tl_min=None, ra
     evecs = evecs[:, ::-1]
     q_mat = evecs[:, :rank]
     return {"mu": mu, "lambd": lambd, "q_mat": q_mat}
+
+
+# Keep the same wildcard imports even before DATA_CORPUS has been loaded.
+__all__ = [name for name in __dir__() if not name.startswith("_")]
