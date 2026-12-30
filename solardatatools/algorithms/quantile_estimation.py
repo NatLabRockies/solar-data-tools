@@ -8,7 +8,6 @@ Date: 6/19/25
 """
 
 import matplotlib.pyplot as plt
-import numpy as np
 import seaborn as sns
 from spcqe.quantiles import SmoothPeriodicQuantiles
 from solardatatools._units import POWER_TO_W, unit_scale
@@ -103,50 +102,35 @@ class PVQuantiles:
             self.quantile_levels.sort()
 
     def plot_all_quantiles(self, dilated=True):
-        q = self.quantile_levels
-        ndays = self.num_days
+        """Plot fitted quantiles and observations with one column per day.
+
+        The default plot skips the dilated grid's initial midnight-to-sunrise
+        bin. With ``dilated=False``, the plot includes every sample on the
+        original grid.
+        """
         if dilated:
-            fq = np.empty((len(self.sig_dilated), len(q)), float)
-            for i, qq in enumerate(self.quantile_levels):
-                fq[:, i] = self.quantiles_dilated[qq]
-            sig = self.sig_dilated
+            quantiles = self.quantiles_dilated
+            signal = self.sig_dilated
+            signal_title = "Dilated signal"
+            start, nvals = 1, self.nvals_dil
         else:
-            fq = np.empty((len(self.sig_original), len(q)), float)
-            for i, qq in enumerate(self.quantile_levels):
-                fq[:, i] = self.quantiles_original[qq]
-            sig = self.sig_original
-        nq = fq.shape[1]
-        nvals_dil = self.nvals_dil
-        nrows = (nq + 2) // 2
-        fig, ax = plt.subplots(nrows, 2, figsize=(12, 3 * nrows))
-        if nrows > 1:
-            for i in range(len(q)):
-                sns.heatmap(
-                    fq[1:, i].reshape((nvals_dil, ndays), order="F"),
-                    ax=ax[i // 2, i % 2],
-                    cmap="plasma",
-                )
-                ax[i // 2, i % 2].set_title(f"Quantile {q[i]}")
-            sns.heatmap(
-                sig[1:].reshape((nvals_dil, ndays), order="F"),
-                ax=ax[-1, -1],
-                cmap="plasma",
-            )
-            ax[-1, -1].set_title("Dilated signal")
-        else:
-            for i in range(len(q)):
-                sns.heatmap(
-                    fq[1:, i].reshape((nvals_dil, ndays), order="F"),
-                    ax=ax[i],
-                    cmap="plasma",
-                )
-                ax[i].set_title(f"Quantile {q[i]}")
-            sns.heatmap(
-                sig[1:].reshape((nvals_dil, ndays), order="F"), ax=ax[-1], cmap="plasma"
-            )
-            ax[-1].set_title("Dilated signal")
-        plt.tight_layout()
-        return plt.gcf()
+            quantiles = self.quantiles_original
+            signal = self.sig_original
+            signal_title = "Original signal"
+            start, nvals = 0, self.dilation_object.nvals_ori
+
+        def plot_panel(ax, values, title):
+            matrix = values[start:].reshape(nvals, self.num_days, order="F")
+            sns.heatmap(matrix, ax=ax, cmap="plasma")
+            ax.set_title(title)
+
+        nrows = (len(self.quantile_levels) + 2) // 2
+        fig, axes = plt.subplots(nrows, 2, figsize=(12, 3 * nrows))
+        for ax, q in zip(axes.flat, self.quantile_levels):
+            plot_panel(ax, quantiles[q], f"Quantile {q}")
+        plot_panel(axes.flat[-1], signal, signal_title)
+        fig.tight_layout()
+        return fig
 
     def plot_quantile_bundt(self, quantile, *, units=None):
         """Plot a fitted quantile in kW by default, or in W if requested.

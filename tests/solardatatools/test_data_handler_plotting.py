@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from solardatatools import DataHandler
-from solardatatools.algorithms import CapacityChange, TimeShift
+from solardatatools.algorithms import CapacityChange, PVQuantiles, TimeShift
 
 
 @pytest.fixture
@@ -100,6 +100,46 @@ def test_dilation_heatmap_preserves_watt_values(prepared_handler, space):
     np.testing.assert_array_equal(handler.raw_data_matrix, raw)
     np.testing.assert_array_equal(dilation.signal_ori, original)
     np.testing.assert_array_equal(dilation.signal_dil, dilated)
+
+
+@pytest.mark.parametrize("dilated", [False, True])
+@pytest.mark.parametrize("levels", [[0.5], [0.8, 0.2], [0.2, 0.5, 0.8]])
+def test_quantile_heatmaps_use_selected_grid(prepared_handler, dilated, levels):
+    handler = prepared_handler
+    handler.daytime_analysis = SimpleNamespace(
+        sunrise_estimates=np.full(3, 7), sunset_estimates=np.full(3, 17)
+    )
+    pvq = PVQuantiles(handler, nvals_dil=11)
+    pvq.quantile_levels = levels
+    # Use distinct fitted values on each grid, including at missing observations.
+    original_fit = np.arange(72.0).reshape(24, 3)
+    dilated_fit = np.arange(33.0).reshape(11, 3) + 100
+    for q in levels:
+        pvq.quantiles_original[q] = (original_fit + q).ravel(order="F")
+        pvq.quantiles_dilated[q] = np.r_[-1, (dilated_fit + q).ravel(order="F")]
+
+    if dilated:
+        fit = dilated_fit
+        signal = pvq.sig_dilated[1:].reshape(3, 11).T
+        title = "Dilated signal"
+    else:
+        fit = original_fit
+        signal = handler.corrected_observed_matrix
+        title = "Original signal"
+    expected = [(f"Quantile {q}", fit + q) for q in levels] + [(title, signal.copy())]
+
+    fig = pvq.plot_all_quantiles(dilated=dilated)
+    try:
+        panels = [ax for ax in fig.axes if ax.get_title()]
+        for ax, (label, values) in zip(panels, expected, strict=True):
+            assert ax.get_title() == label
+            mesh = ax.collections[0]
+            rows, cols = values.shape
+            assert mesh.get_coordinates().shape == (rows + 1, cols + 1, 2)
+            plotted = mesh.get_array().filled(np.nan).reshape(values.shape)
+            np.testing.assert_array_equal(plotted, values)
+    finally:
+        plt.close(fig)
 
 
 def test_handler_daily_energy_preserves_flag_dates_and_units(prepared_handler):
