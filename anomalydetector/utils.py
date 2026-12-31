@@ -27,10 +27,7 @@ def divide_df(data_frame, datetime_col=None):
 
 
 def common_days(dh_dict):
-    """
-    This function takes a dictionary of DataHandlers and returns a dictionary of boolean NumPy arrays,
-    where each value indicates whether the corresponding day is a common good day.
-    """
+    """Mark common good dates on each handler's own full day index."""
     common_good_days = None
     for dh in dh_dict.values():
         good_days = set(dh.day_index[dh.daily_flags.no_errors])
@@ -48,9 +45,10 @@ def common_days(dh_dict):
 
 
 def full_signal(day_list, start_day, signal, ndil):
-    """
-    This function construct the full signal with np.nan when the days was labelled bad. Moreover, it returns the start of time index
-    for SmoothPeriodicQuantiles.transform when apply with different days.
+    """Expand chronological daily columns, filling gaps between dates with NaN.
+
+    The second result is the signed sample offset from ``start_day`` to the
+    first selected date, for evaluating quantiles on the original time axis.
     """
     assert signal.shape[1] == len(day_list), "Data length or days length is incorrect"
     if not isinstance(start_day, datetime):
@@ -65,9 +63,7 @@ def full_signal(day_list, start_day, signal, ndil):
 
 
 def reconstruct_signal(full_signal, day_list, ndil):
-    """
-    This function is the inverse of the previous one.s
-    """
+    """Extract columns for the same chronological dates used by ``full_signal``."""
     day_list = pd.to_datetime(day_list)
     day_num = [(d.date() - day_list[0].date()).days for d in day_list]
     matrix_res = np.zeros((ndil, len(day_list)))
@@ -77,8 +73,10 @@ def reconstruct_signal(full_signal, day_list, ndil):
 
 
 def form_xy(X, Y, Y_failure, nlags):
-    """
-    This function construct from X and Y a matrix of features with lagged features, it takes nlag before and nlag after
+    """Align each target sample with an intercept and site-major lag windows.
+
+    At within-day position j the target is at j + nlags. Each reference
+    contributes samples j through j + 2 * nlags in chronological order.
     """
     nsites, ndil, ndays = X.shape
     nvals_per_day = ndil - 2 * nlags - 1  # last value each day is not relevant
@@ -110,8 +108,9 @@ def make_cheb_basis(xs, num_basis, domain):
 
 
 def reshape_for_cheb(x_mat, y_mat, num_basis):
-    """
-    This function take X and Y and return the flatten vector of X@B where B is the chebychev basis.
+    """Expand each feature in the Chebyshev basis and flatten days then time.
+
+    Column f * num_basis + k is feature f times the degree-k polynomial.
     """
     ndays, nvals_per_day, nfeatures = x_mat.shape
     c = make_cheb_basis(np.arange(nvals_per_day), num_basis, (0, nvals_per_day))
@@ -125,7 +124,7 @@ def reshape_for_cheb(x_mat, y_mat, num_basis):
 
 
 def weighted_ridge_regression(X, y, weights, lbda):
-    # Solve the ridge regression problem with different weights
+    """Minimize squared error plus lbda² times the weighted sum of squared coefficients."""
     lambda_weights = lbda * np.sqrt(weights)
     _, n_features = X.shape
     sqrt_lambda = np.diag(lambda_weights)

@@ -129,12 +129,14 @@ if __name__ == "__main__":
             "AWS_REGION": os.getenv["AWS_REGION"],
         },
     )
-    # Dask Local Client Initialization
-    client = client_setup.init_client()
+    try:
+        with client_setup.init_client() as client:
+            dask_tool = Runner(client=client, output_path=f"{RESULT_DIR}")
+            dask_tool.set_up(
+                KEYS, data_plug=data_plug, fix_shifts=True, verbose=VERBOSE
+            )
 
-    # Dask Tool initialization and set up
-    dask_tool = Runner(client=client, output_path=f"{RESULT_DIR}")
-    dask_tool.set_up(KEYS, data_plug=data_plug, fix_shifts=True, verbose=VERBOSE)
-
-    # Dask Tool Task Compute
-    dask_tool.get_result()
+            dask_tool.get_result()
+    finally:
+        if client_setup.cluster is not None:
+            client_setup.cluster.close()

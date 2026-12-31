@@ -1,3 +1,5 @@
+from copy import copy
+
 from anomalydetector.utils import (
     full_signal,
     reconstruct_signal,
@@ -6,6 +8,7 @@ from anomalydetector.utils import (
     make_cheb_basis,
     optimal_weighted_regression,
 )
+from spcqe.functions import make_basis_matrix
 from spcqe.quantiles import SmoothPeriodicQuantiles
 
 import numpy as np
@@ -30,11 +33,120 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import VotingClassifier
 from sklearn.decomposition import PCA
 from sklearn.pipeline import Pipeline
-# from xgboost import XGBClassifier Perform in the code in line 99 and 129
 
-# =================================================================================================
-# ===============================   OUTAGEPIPELINE CLASS   ========================================
-# =================================================================================================
+
+def _transform_before_origin(spq, signal, samples):
+    """Transform whole days preceding the fitted time origin."""
+    # Row zero is a whole number of days before the origin. The daily standing
+    # waves therefore keep their phase, but the annual terms need signed time.
+    # A single harmonic count applies to both periods.
+    annual_count = np.atleast_1d(spq.num_harmonics)[-1]
+    harmonics = np.arange(1, annual_count + 1)
+    phase = np.outer(samples, harmonics * (2 * np.pi / spq.periods[1]))
+    annual = np.empty((len(samples), 2 * len(harmonics)))
+    annual[:, 0::2] = np.cos(phase)
+    annual[:, 1::2] = np.sin(phase)
+
+    # Override only the second (annual) period on a copy. This preserves
+    # the fitted grid and reuses spcqe's interactions, sorting and solar tails.
+    earlier = copy(spq)
+    earlier.basis = make_basis_matrix(
+        spq.num_harmonics,
+        len(samples),
+        spq.periods,
+        standing_wave=spq.standing_wave,
+        max_cross_k=spq.max_cross_k,
+        custom_basis={1: annual},
+    )
+    return earlier.transform(signal, y=np.arange(len(samples)))
+
+
+def _pca_classifier(name, classifier):
+    return Pipeline([("pca", PCA(n_components=57)), (name, classifier)])
+
+
+def _residual_classifier(model):
+    """Construct a named classifier or keep the caller's estimator."""
+    if not isinstance(model, str):
+        return model
+    if model == "SVM":
+        return SVC(kernel="rbf")
+    if model == "logisticRegression":
+        return LogisticRegression(max_iter=1000)
+    if model == "QDA":
+        return QuadraticDiscriminantAnalysis()
+    if model == "LDA":
+        return LinearDiscriminantAnalysis()
+    if model == "PCA+LDA":
+        return _pca_classifier("lda", LinearDiscriminantAnalysis())
+    if model == "PCA+QDA":
+        return _pca_classifier("qda", QuadraticDiscriminantAnalysis())
+    if model == "PCA+logisticRegression":
+        return _pca_classifier("logreg", LogisticRegression())
+    if model not in ("ensemble", "XGBoost"):
+        raise ValueError(f"Unknown residual classifier {model!r}")
+
+    try:
+        from xgboost import XGBClassifier
+    except ModuleNotFoundError as exc:
+        if exc.name != "xgboost":
+            raise
+        raise ModuleNotFoundError(
+            f"Missing xgboost for the {model!r} classifier. Install it with "
+            'pip install "solar-data-tools[anomaly]"'
+        ) from exc
+
+    if model == "XGBoost":
+        return XGBClassifier(
+            objective="binary:logistic",
+            eval_metric="logloss",
+            max_depth=10,
+            learning_rate=0.05,
+            n_estimators=100,
+            use_label_encoder=False,
+        )
+    return VotingClassifier(
+        estimators=[
+            (
+                "xgb",
+                XGBClassifier(n_estimators=100, learning_rate=0.1, random_state=42),
+            ),
+            ("svm", SVC(probability=True)),
+            ("PCAlogreg", _pca_classifier("logreg", LogisticRegression())),
+            ("PCA_QDA", _pca_classifier("qda", QuadraticDiscriminantAnalysis())),
+        ],
+        voting="soft",
+    )
+
+
+def _linear_dimensions(nlag, num_basis):
+    """Return integer dimensions before computing feature counts."""
+    for name, value, minimum in (("nlag", nlag, 0), ("num_basis", num_basis, 1)):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, np.integer))
+            or value < minimum
+        ):
+            raise ValueError(f"{name} must be an integer >= {minimum}")
+    return int(nlag), int(num_basis)
+
+
+def _linear_weights(reference_sites, nlag, num_basis, weights):
+    """Each feature has a contiguous block of increasing Chebyshev degrees."""
+    n_features = 1 + len(reference_sites) * (2 * nlag + 1)
+    if weights is None:
+        return np.tile(np.arange(1, num_basis + 1) ** 2, n_features)
+    count = n_features * num_basis
+    weights = np.asarray(weights)
+    if weights.shape != (count,):
+        raise ValueError(f"weight_linear must be a vector of length {count}")
+    if (
+        weights.dtype.kind not in "iuf"
+        or not np.isfinite(weights).all()
+        or (weights < 0).any()
+    ):
+        raise ValueError("weight_linear must contain finite, nonnegative real numbers")
+    return weights
 
 
 class OutagePipeline:
@@ -55,19 +167,20 @@ class OutagePipeline:
         model_residuals="ensemble",
         train_size=0.8,
     ):
-        """
-        This class contains the object QLinear which is the superposition of a quantile estimation, linear model and
-        binary classification. The object contains the 3 models and the intermediate results for the train set and test set.
-        :param sites: the list of the name of the sites
-        :type sites: str list
+        """Fit site quantiles, a linear predictor and a daily outage classifier.
 
-        :param ndil: the number of steps by days, if the dilution of the MultidataHandler hasn't been done the fit/predict
-        start by diluating the data.
-        :type ndil: int, optional
+        Provide the site names in ``sites`` and the samples per dilated day
+        in ``ndil``. The first site is the default target.
 
-        :param target: the name of the target, if the failure scenario generation hasn't been made the fit function start by
-        generating a failure scenarion with default parameters.
-        :type target: str, optional
+        ``model_residuals`` accepts a classifier with fit and predict methods or
+        one of "ensemble" (default), "XGBoost", "SVM", "logisticRegression",
+        "QDA", "LDA", "PCA+LDA", "PCA+QDA" and "PCA+logisticRegression".
+        Install ``solar-data-tools[anomaly]`` for the ensemble or XGBoost.
+        The PCA options, including the ensemble, require at least 57 residual
+        features and 57 observations in the classifier fitting subset.
+
+        For ``weight_linear``, see ``fit_linear`` for coefficient order. Supply
+        the sites in the order used by the fitting data for explicit weights.
         """
         self.sites = sites
         self.ndil = ndil
@@ -84,113 +197,24 @@ class OutagePipeline:
             self.quantiles = quantiles
         self.solver_quantiles = solver_quantiles
         self.num_harmonics = num_harmonics
-        if weight_linear is None:
-            n_features = (len(self.sites) - 1) * (2 * nlag + 1) + 1
-            _default_weight = np.tile(np.arange(1, num_basis + 1) ** 2, n_features)
-            self.weight_linear = _default_weight
-        else:
-            self.weight_linear = weight_linear
+        nlag, num_basis = _linear_dimensions(nlag, num_basis)
+        references = tuple(site for site in sites if site != self.target)
+        layout = (references, nlag, num_basis)
+        weights = _linear_weights(*layout, weight_linear)
+        self._set_linear_weights(layout, weights, generated=weight_linear is None)
         self.lambda_range = lambda_range
         self.num_split = num_split
 
-        if isinstance(model_residuals, str):
-            opt_n_default = 57
-            if model_residuals == "SVM":
-                svm_model = SVC(kernel="rbf")
-                self.residual_model = svm_model
-            if model_residuals == "ensemble":
-                try:
-                    from xgboost import XGBClassifier
-                except ModuleNotFoundError:
-                    raise ModuleNotFoundError(
-                        "xgboost is not installed. Some features may be unavailable."
-                    )
-                else:
-                    xgboost_ensemble = XGBClassifier(
-                        n_estimators=100, learning_rate=0.1, random_state=42
-                    )
-                    svm_ensemble = SVC(probability=True)
-                    pca_qda = Pipeline(
-                        [
-                            ("pca", PCA(n_components=opt_n_default)),
-                            ("qda", QuadraticDiscriminantAnalysis()),
-                        ]
-                    )
-                    pca_logreg = Pipeline(
-                        [
-                            ("pca", PCA(n_components=opt_n_default)),
-                            ("logreg", LogisticRegression()),
-                        ]
-                    )
-                    ensemble_model = VotingClassifier(
-                        estimators=[
-                            ("xgb", xgboost_ensemble),
-                            ("svm", svm_ensemble),
-                            ("PCAlogreg", pca_logreg),
-                            ("PCA_QDA", pca_qda),
-                        ],
-                        voting="soft",
-                    )
-                    self.residual_model = ensemble_model
-            if model_residuals == "logisticRegression":
-                logreg_model = LogisticRegression(max_iter=1000)
-                self.residual_model = logreg_model
-            if model_residuals == "XGBoost":
-                try:
-                    from xgboost import XGBClassifier
-                except ModuleNotFoundError:
-                    raise ModuleNotFoundError(
-                        "xgboost is not installed. Some features may be unavailable."
-                    )
-                else:
-                    xgboost_model = XGBClassifier(
-                        objective="binary:logistic",
-                        eval_metric="logloss",
-                        max_depth=10,
-                        learning_rate=0.05,
-                        n_estimators=100,
-                        early_stopping_rounds=10,
-                        use_label_encoder=False,
-                    )
-                    self.residual_model = xgboost_model
-            if model_residuals == "QDA":
-                qda_model = QuadraticDiscriminantAnalysis()
-                self.residual_model = qda_model
-            if model_residuals == "LDA":
-                lda_model = LinearDiscriminantAnalysis()
-                self.residual_model = lda_model
-            if model_residuals == "PCA+LDA":
-                pca_lda = Pipeline(
-                    [
-                        ("pca", PCA(n_components=opt_n_default)),
-                        ("lda", LinearDiscriminantAnalysis()),
-                    ]
-                )
-                self.residual_model = pca_lda
-            if model_residuals == "PCA+QDA":
-                pca_lda = Pipeline(
-                    [
-                        ("pca", PCA(n_components=opt_n_default)),
-                        ("qda", QuadraticDiscriminantAnalysis()),
-                    ]
-                )
-                self.residual_model = pca_qda
-            if model_residuals == "PCA+logisticRegression":
-                pca_lda = Pipeline(
-                    [
-                        ("pca", PCA(n_components=opt_n_default)),
-                        ("qda", LogisticRegression()),
-                    ]
-                )
-                self.residual_model = pca_logreg
-            else:
-                self.residual_model = None
-        else:
-            self.residual_model = model_residuals
+        self.residual_model = _residual_classifier(model_residuals)
         self.train_size = train_size
-        self.nlag = nlag
-        self.num_basis = num_basis
         self._initialize_attributes()
+
+    def _set_linear_weights(self, layout, weights, generated):
+        """Keep the coefficient order and detect edits to the public vector."""
+        self._weight_layout = layout
+        _, self.nlag, self.num_basis = layout
+        self.weight_linear = weights
+        self._default_weights = weights.copy() if generated else None
 
     def _initialize_attributes(self):
         self.spqs = None
@@ -214,14 +238,11 @@ class OutagePipeline:
         solver_quantiles=None,
         num_harmonics=None,
     ):
-        """
-        This function fits the first part of the model and compute the intermediate results for the training set
-        :param multidata: This object contains all information about the sites, if the data haven't been diluated yet
-        and self.ndil is given the function start by diluating the data.
-        :type multidata: MultiDataHandler
-        :param param: Dictionnary of every possible parameters for the learning step: weight_quantiles, quantiles,
-        solver_quantiles, num_harmonics,client.
-        :type param: dict
+        """Fit site quantiles and transform the training and failure data.
+
+        If needed, dilate ``multidata`` using the configured samples per day.
+        The Fourier periods are one day and 365.2425 days on the dilated grid.
+        Non-None keyword arguments override the corresponding quantile settings.
         """
 
         if (
@@ -270,7 +291,7 @@ class OutagePipeline:
         for site in self.sites:
             dict_quantile[site] = SmoothPeriodicQuantiles(
                 num_harmonics=self.num_harmonics,
-                periods=[self.ndil, 365.24225 * self.ndil],
+                periods=[self.ndil, 365.2425 * self.ndil],
                 standing_wave=[True, False],
                 trend=False,
                 quantiles=self.quantiles,
@@ -310,20 +331,46 @@ class OutagePipeline:
         lambda_range=None,
         num_split=None,
     ):
+        """Fit the weighted ridge regression on transformed site data.
+
+        Features start with the intercept, then the non-target sites in
+        ``quantile_train`` order, each with offsets from -nlag to +nlag.
+        Within each feature, coefficients run from Chebyshev degree zero
+        through num_basis - 1. The last sample of each day is excluded.
+
+        Default weights are 1², 2², ..., num_basis² for every feature.
+        Explicit ``weight_linear`` must be a flat vector of finite nonnegative
+        weights in coefficient order. Subsequent fits retain explicit weights
+        and require replacements if the layout changes.
         """
-        This function fit the linear regression part. It creates some lagged features and learn a linear regression where the coefficients
-        between each step in a day is driven by a chebyvev basis.
-        :param param: Dictionnary of every possible parameters for the learning step: nlag, num_basis, weight_linear
-        lambda_range, num_split.
-        :type param: dict
-        """
-        X = np.array(
-            [
-                self.quantile_train[key]
-                for key in self.quantile_train
-                if key != self.target
-            ]
+        nlag, num_basis = _linear_dimensions(
+            self.nlag if nlag is None else nlag,
+            self.num_basis if num_basis is None else num_basis,
         )
+        references = tuple(site for site in self.quantile_train if site != self.target)
+        if not references:
+            raise ValueError("Linear fitting requires at least one non-target site")
+        if 2 * nlag + 1 >= self.quantile_train[self.target].shape[0]:
+            raise ValueError("nlag leaves no usable samples per day")
+
+        layout = (references, nlag, num_basis)
+        # Treat edits to the public weights and older fits without provenance
+        # as explicit. Only regenerate an unchanged default vector.
+        if weight_linear is None and not np.array_equal(
+            self.weight_linear, getattr(self, "_default_weights", None)
+        ):
+            # Different layouts can have the same total coefficient count.
+            previous = getattr(
+                self, "_weight_layout", (references, self.nlag, self.num_basis)
+            )
+            if previous != layout:
+                raise ValueError("Supply weight_linear for the new coefficient layout")
+            weight_linear = self.weight_linear
+        weights = _linear_weights(*layout, weight_linear)
+        lambda_range = self.lambda_range if lambda_range is None else lambda_range
+        num_split = self.num_split if num_split is None else num_split
+
+        X = np.array([self.quantile_train[key] for key in references])
         y = self.quantile_train[self.target]
         y_failure = self.quantile_failure
         # Numerical stability
@@ -334,40 +381,32 @@ class OutagePipeline:
         y[np.isnan(y)] = 0
         y_failure[np.isnan(y_failure)] = 0
 
-        self.nlag = nlag if nlag is not None else self.nlag
-        self.num_basis = num_basis if num_basis is not None else self.num_basis
-        self.weight_linear = (
-            weight_linear if weight_linear is not None else self.weight_linear
+        X, y, y_failure = form_xy(X, y, y_failure, nlag)
+        X_flat, y_flat = reshape_for_cheb(X, y, num_basis)
+        _, y_failure_flat = reshape_for_cheb(X, y_failure, num_basis)
+        lambda_optimal, coeff = optimal_weighted_regression(
+            X_flat, y_flat, weights, lambda_range, n_splits=num_split
         )
-        self.lambda_range = (
-            lambda_range if lambda_range is not None else self.lambda_range
-        )
-        self.num_split = num_split if num_split is not None else self.num_split
 
-        X, y, y_failure = form_xy(X, y, y_failure, self.nlag)
-        X_flat, y_flat = reshape_for_cheb(X, y, self.num_basis)
-        _, y_failure_flat = reshape_for_cheb(X, y_failure, self.num_basis)
-        self.lambda_optimal, self.linear_coeff = optimal_weighted_regression(
-            X_flat,
-            y_flat,
-            self.weight_linear,
-            self.lambda_range,
-            n_splits=self.num_split,
-        )
+        # Store the new settings and coefficients together after a successful fit.
+        self._set_linear_weights(layout, weights, generated=weight_linear is None)
+        self.lambda_range, self.num_split = lambda_range, num_split
+        self.lambda_optimal, self.linear_coeff = lambda_optimal, coeff
         self.residuals_train = (y_flat - X_flat @ self.linear_coeff).reshape(y.shape)
         self.residuals_failure = (y_failure_flat - X_flat @ self.linear_coeff).reshape(
             y_failure.shape
         )
 
     def fit_residuals(self, residual_model=None, train_size=None):
+        """Fit the daily residual classifier and score both subsets.
+
+        Pass a classifier name or estimator to replace the current selection.
+        Only the ``train_size`` fraction of residual rows is used to fit the
+        scaler and classifier. The rest is reserved for scoring. XGBoost
+        uses all 100 configured rounds without early stopping.
         """
-        Finaly this function takes the residuals computed in the prevous step and classify the failure and no-failure case.
-        :param param: Dictionnary of every possible parameters for the learning step: model_residuals, train_size.
-        :type param: dict
-        """
-        self.residual_model = (
-            residual_model if residual_model is not None else self.residual_model
-        )
+        if residual_model is not None:
+            self.residual_model = _residual_classifier(residual_model)
         self.train_size = train_size if train_size is not None else self.train_size
         X = np.concat([self.residuals_train, self.residuals_failure])
         y = np.concat(
@@ -409,13 +448,16 @@ class OutagePipeline:
         residual_model=None,
         train_size=None,
     ):
+        """Fit the three stages locally and return the classifier scores.
+
+        The ``client`` argument is retained for compatibility and is unused.
+        """
         self.fit_quantiles(
             mutlidata,
             weight_quantiles=weight_quantiles,
             quantiles=quantiles,
             solver_quantiles=solver_quantiles,
             num_harmonics=num_harmonics,
-            client=client,
         )
         self.fit_linear(
             nlag=nlag,
@@ -426,16 +468,34 @@ class OutagePipeline:
         )
         return self.fit_residuals(residual_model=residual_model, train_size=train_size)
 
+    def _transform_site(self, site, days, matrix):
+        """Evaluate a site's quantiles relative to the first fitting day."""
+        signal, start = full_signal(days, self.start_train, matrix, self.ndil)
+        samples = np.arange(start, start + len(signal))
+        spq = self.spqs[site]
+        if start >= 0:
+            transformed = spq.transform(signal, y=samples)
+        else:
+            # spcqe treats negative sample indices as rows from the end of
+            # its basis. Evaluate just the earlier days on a temporary grid.
+            stop = min(-start, len(signal))
+            transformed = np.empty_like(signal)
+            transformed[:stop] = _transform_before_origin(
+                spq, signal[:stop], samples[:stop]
+            )
+            if stop < len(signal):
+                transformed[stop:] = spq.transform(signal[stop:], y=samples[stop:])
+        return reconstruct_signal(transformed, days, self.ndil)
+
     def predict_quantiles(self, multidata):
+        """Transform each prediction site with its fitted quantiles.
+
+        Dates before the first fitting day retain their calendar phase.
+        Clear the previous prediction before processing new data. Store the
+        new site matrices only after all transforms succeed.
         """
-        This function computes the transform data and load the intermediate result for the test set.
-        :param multidata: This object contains all information about the sites, if the data haven't been diluated yet
-        and self.ndil is given the function start by diluating the data.
-        :type multidata: MultiDataHandler
-        :param param: Dictionnary of every possible parameters for the learning step: weight_quantiles, quantiles,
-        solver_quantiles, num_harmonics.
-        :type param: dict
-        """
+        self.quantile_test = None
+        self.residuals_test = None
 
         if (
             multidata.dil_mat is not None
@@ -459,19 +519,10 @@ class OutagePipeline:
         elif multidata.target is None and self.target is None:
             raise ValueError("No target given")
 
-        for key in multidata.dil_mat:
-            full_array, start_index = full_signal(
-                multidata.common_days,
-                self.start_train,
-                multidata.dil_mat[key],
-                self.ndil,
-            )
-            time_index = np.arange(start_index, len(full_array) + start_index)
-            self.quantile_test[key] = reconstruct_signal(
-                self.spqs[key].transform(full_array, y=time_index),
-                multidata.common_days,
-                self.ndil,
-            )
+        self.quantile_test = {
+            site: self._transform_site(site, multidata.common_days, matrix)
+            for site, matrix in multidata.dil_mat.items()
+        }
 
     def predict_linear(self):
         """
@@ -499,27 +550,20 @@ class OutagePipeline:
         self.residuals_test = (y_flat - X_flat @ self.linear_coeff).reshape(y.shape)
 
     def predict_residuals(self):
-        """
-        Finaly this function takes the residuals computed in the prevous step and predict the different case.
-        :param param: Dictionnary of every possible parameters for the learning step: model_residuals, train_size.
-        :type param: dict
-        """
-        X = np.concat([self.residuals_train, self.residuals_failure])
-        X = self.preprocess.transform(X)
-        y = self.residual_model.predict(X)
-        return y
+        """Classify the daily residuals from the latest ``predict_linear`` call."""
+        X = self.preprocess.transform(self.residuals_test)
+        return self.residual_model.predict(X)
 
     def predict(self, multidata):
+        """Return one outage prediction per day in ``multidata.common_days``."""
         self.predict_quantiles(multidata)
         self.predict_linear()
         return self.predict_residuals()
 
     def test_quantiles(self, multidata):
-        """
-        This function compute the first part of the model and compute the intermediate results for the test set and failure scenario
-        :param multidata: This object contains all information about the sites, if the data haven't been diluated yet
-        and self.ndil is given the function start by diluating the data.
-        :type multidata: MultiDataHandler
+        """Transform test and simulated outage data on the same calendar.
+
+        Both scenarios retain their phase for dates before the first fitting day.
         """
 
         if (
@@ -553,38 +597,20 @@ class OutagePipeline:
             raise ValueError("No target given")
 
         self.quantile_test = {}
-        for key in multidata.dil_mat:
-            full_array, start_index = full_signal(
-                multidata.common_days,
-                self.start_train,
-                multidata.dil_mat[key],
-                self.ndil,
+        for site, matrix in multidata.dil_mat.items():
+            self.quantile_test[site] = self._transform_site(
+                site, multidata.common_days, matrix
             )
-            time_index = np.arange(start_index, len(full_array) + start_index)
-            self.quantile_test[key] = reconstruct_signal(
-                self.spqs[key].transform(full_array, y=time_index),
-                multidata.common_days,
-                self.ndil,
-            )
-        full_failure, start_index = full_signal(
-            multidata.common_days, self.start_train, multidata.failure_mat, self.ndil
-        )
-        time_index = np.arange(start_index, len(full_array) + start_index)
-        self.quantile_failure_test = reconstruct_signal(
-            self.spqs[self.target].transform(full_failure, y=time_index),
-            multidata.common_days,
-            self.ndil,
+        self.quantile_failure_test = self._transform_site(
+            self.target, multidata.common_days, multidata.failure_mat
         )
 
     def test_linear(self):
-        """
-        This function computes the linear regression part.
-        It creates the lagged features and compute the residuals for the failure/nofailure scenrario.
-        """
+        """Compute both test residuals using the reference order from fitting."""
         X = np.array(
             [
                 self.quantile_test[key]
-                for key in self.quantile_test
+                for key in self.quantile_train
                 if key != self.target
             ]
         )

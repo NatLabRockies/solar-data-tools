@@ -6,14 +6,19 @@ This module is for analyzing shade losses in unlabeled power data
 
 # ruff: noqa: E731
 
+import warnings
+from threading import Lock as _Lock
+
 import numpy as np
 import pandas as pd
 import cvxpy as cvx
 from scipy.interpolate import interp1d
+from scipy.sparse import csr_matrix
 import matplotlib.pyplot as plt
 import seaborn as sns
 from pathlib import Path
 
+from solardatatools._decomposition_utils import _FEASIBILITY_TOLERANCE
 from solardatatools.polar_transform import PolarTransform
 
 
@@ -27,21 +32,117 @@ Qr = Q[:, :RANK]
 LAMBD = np.loadtxt(FP / "fixtures" / "eigvals.txt")
 LAMBDr = LAMBD[:RANK]
 MU = np.loadtxt(FP / "fixtures" / "mu.txt")
-DATA_CORPUS = pd.read_csv(
-    FP / "fixtures" / "transformed_data_corpus.zip", index_col=np.arange(4)
-)
+
+DATA_CORPUS: pd.DataFrame
+_corpus_lock = _Lock()
+
+
+def _load_data_corpus():
+    """Share one corpus between class-specific PCA and direct module access."""
+    global DATA_CORPUS
+    # Bind the public attribute only after a successful read. Concurrent
+    # first requests must not parse separate copies of the archive.
+    with _corpus_lock:
+        if "DATA_CORPUS" not in globals():
+            DATA_CORPUS = pd.read_csv(
+                FP / "fixtures" / "transformed_data_corpus.zip", index_col=np.arange(4)
+            )
+        return DATA_CORPUS
+
+
+def __getattr__(name):
+    if name == "DATA_CORPUS":
+        return _load_data_corpus()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted({*globals(), "DATA_CORPUS"})
+
+
+def _shade_basis(mu, lambd, q_mat):
+    return (
+        np.asarray(MU if mu is None else mu, dtype=float),
+        np.asarray(LAMBDr if lambd is None else lambd, dtype=float),
+        np.asarray(Qr if q_mat is None else q_mat, dtype=float),
+    )
+
+
+def _weight_value(name, weight):
+    if isinstance(weight, cvx.Parameter):
+        weight = weight.value
+    value = np.asarray(weight)
+    if (
+        value.ndim
+        or value.dtype.kind not in "iuf"
+        or not np.isfinite(value)
+        or value < 0
+    ):
+        raise ValueError(f"{name} must be a finite nonnegative scalar.")
+    return float(value)
+
+
+def _capacity_scale(capacity):
+    value = np.asarray(capacity)
+    if (
+        value.ndim
+        or value.dtype.kind not in "iuf"
+        or not np.isfinite(value)
+        or value <= 0
+    ):
+        raise ValueError("capacity_estimate must be a finite positive scalar.")
+    return 1.0 / float(value)
+
+
+def _validate_shade_fit(problem, observations):
+    """Check feasibility in capacity-normalized units before reconstruction."""
+    if problem.status not in (cvx.OPTIMAL, cvx.OPTIMAL_INACCURATE):
+        raise cvx.error.SolverError(f"Shade solve returned {problem.status}.")
+    if problem.value is None or not np.isfinite(problem.value):
+        raise cvx.error.SolverError("Shade solve returned a nonfinite objective.")
+    for variable in problem.variables():
+        if variable.value is None or not np.isfinite(variable.value).all():
+            raise cvx.error.SolverError(
+                f"Missing or nonfinite {variable.name()} values."
+            )
+
+    # All constraints are in normalized power units. Allow one part per
+    # million of capacity or the largest observation, whichever is larger.
+    tolerance = _FEASIBILITY_TOLERANCE * max(1.0, np.nanmax(np.abs(observations)))
+    violation = np.max([np.max(c.violation()) for c in problem.constraints])
+    if not np.isfinite(violation) or violation > tolerance:
+        raise cvx.error.SolverError(
+            f"Shade constraint violation {violation:.3g} exceeds {tolerance:.3g}."
+        )
+    if problem.status == cvx.OPTIMAL_INACCURATE:
+        warnings.warn("Shade solve returned optimal_inaccurate.", stacklevel=3)
 
 
 class ShadeAnalysis:
     def __init__(self, data_handler, matrix=None):
         self.dh = data_handler
-        if matrix is None:
-            self.data = self.dh.filled_data_matrix
-        else:
-            self.data = matrix
+        self._matrix = matrix
+        self.scale_factor = _capacity_scale(self.dh.capacity_estimate)
+        self._export_token = object()
+        self._exported_key = None
+        self._pt1 = None
         self.data_normalized = None
         self.data_transformed = None
         self.osd_problem = None
+        self._problem_key = None
+        self._run_attempted = False
+        self._clear_results()
+
+    @property
+    def data(self):
+        """Use the handler's current filled matrix unless one was supplied."""
+        return self.dh.filled_data_matrix if self._matrix is None else self._matrix
+
+    @data.setter
+    def data(self, matrix):
+        self._matrix = matrix
+
+    def _clear_results(self):
         self.residual_component = None
         self.clear_sky_component = None
         self.shade_component = None
@@ -50,20 +151,67 @@ class ShadeAnalysis:
         self.shade_estimate = None
         self.power_estimate = None
         self.year_analysis_df = None
-        self.scale_factor = 1 / self.dh.capacity_estimate
-        self.unrolled_shade = None
-        self._pt1 = None
+        self._clear_day_totals = None
+        self._fit_sampling = None
+        # Multiple analyses can export to the same handler. Only the last
+        # writer owns the flags, and a new fit has no detection threshold yet.
+        if getattr(self.dh, "_shade_export_owner", None) is self._export_token:
+            key = self._exported_key
+            for frame in (self.dh.data_frame, self.dh.data_frame_raw):
+                if frame is not None and key in frame:
+                    frame[key] = pd.Series(pd.NA, index=frame.index, dtype="boolean")
+            self.dh._shade_export_owner = None
 
     @property
     def has_run(self):
-        state = np.all(
-            [
-                self.data_normalized is not None,
-                self.data_transformed is not None,
-                self.osd_problem is not None,
-            ]
-        )
-        return state
+        """Whether the latest run produced a validated, reconstructed fit."""
+        return self.power_estimate is not None
+
+    def _declination_rows(self, angles=None):
+        # The fitted grid includes internal gaps in the clear-day observations.
+        if angles is None:
+            angles = delta_cooper(self.dh.day_index.dayofyear.values)
+        return self.data_transformed.index.get_indexer(my_round(angles, 1))
+
+    @property
+    def daily_coverage(self):
+        """Boolean mask of dates with a fitted row, aligned with ``dh.day_index``.
+
+        Returns None until all three fitted components are available.
+        Uncovered dates have NaN columns in all four original-grid estimates.
+        """
+        if (
+            self.data_transformed is None
+            or self.clear_sky_component is None
+            or self.shade_component is None
+            or self.residual_component is None
+        ):
+            return None
+        return self._declination_rows() >= 0
+
+    @property
+    def reconstruction_coverage(self):
+        """Dates available for clock-time energy totals, or None before fitting.
+
+        A fitted date is unavailable if its daylight mask is empty and any
+        fitted component is nonzero. This also protects a signed profile
+        whose sum cancels. An all-zero decomposition needs no daylight slots.
+        The difference from ``daily_coverage`` identifies these empty-mask
+        failures separately from dates outside the fitted range.
+        """
+        covered = self.daily_coverage
+        if covered is None:
+            return None
+        empty = covered & ~self.dh.boolean_masks.daytime.any(axis=0)
+        if empty.any():
+            rows = self._declination_rows()[empty]
+            for component in (
+                self.clear_sky_component,
+                self.shade_component,
+                self.residual_component,
+            ):
+                covered[empty] &= ~np.any(component[rows] != 0, axis=1)
+        return covered
 
     def run(
         self,
@@ -78,66 +226,133 @@ class ShadeAnalysis:
         lambd=None,
         q_mat=None,
     ):
-        if not self.has_run:
-            dn, dt = self.transform_data(power)
-            self.data_normalized = dn
-            self.data_transformed = dt
-            self.osd_problem = self.make_osd_problem(
-                w1=w1, w2=w2, w3=w3, w4=w4, mu=mu, lambd=lambd, q_mat=q_mat
-            )
-            self.osd_problem.solve(solver=solver, verbose=verbose)
-        variable_dict = {v.name(): v for v in self.osd_problem.variables()}
-        self.clear_sky_component = variable_dict["clear-sky"].value / self.scale_factor
-        self.shade_component = variable_dict["shade"].value / self.scale_factor
-        self.residual_component = variable_dict["residual"].value / self.scale_factor
-        # create estimates in shape of original data
-        self.clear_sky_estimate = undo_batch_process(
-            self._unroll_estimate(self.clear_sky_component),
-            self.dh.boolean_masks.daytime,
+        """Fit shade profiles and reconstruct estimates on the full calendar.
+
+        Each call solves with the supplied finite nonnegative weights and
+        solver, refreshing the observations from the current data and masks.
+        Weight changes reuse the CVXPY problem. Changes to the transformed
+        observations, grid, basis or spectrum rebuild it. A new run clears
+        the previous estimates and yearly report, even if the solve fails.
+        Component and estimate arrays are independent snapshots. The
+        historical attribute ``osd_problem`` holds the live CVXPY problem.
+
+        Accepted fits have finite values and satisfy the constraints within
+        1e-6 times the larger of capacity and peak absolute observed power.
+        A feasible ``optimal_inaccurate`` result retains its status and raises
+        a warning.
+
+        A date is covered when its rounded Cooper declination has a fitted
+        row, including rows between observed clear-day declinations. Use
+        ``reconstruction_coverage`` to select the same dates for shade and
+        clear-sky energy totals. All estimates are NaN on unavailable dates.
+        Each component uses the same overlap map, with midpoint cuts for
+        downsampling and equal-width intervals for upsampling.
+        """
+        problem, old_key = self.osd_problem, self._problem_key
+        self._run_attempted = True
+        self._clear_results()
+        self.osd_problem = self._problem_key = None
+        self.data_normalized = self.data_transformed = None
+        self.scale_factor = _capacity_scale(self.dh.capacity_estimate)
+        self.data_normalized, self.data_transformed = self.transform_data(power)
+        grid = self.data_transformed
+        mu, lambd, q_mat = _shade_basis(mu, lambd, q_mat)
+
+        # Snapshot the constants, including gaps and row labels. Callers can
+        # edit the handler, basis arrays or public data frames in place.
+        constants = (
+            grid.index.values,
+            grid.columns.values,
+            grid.values,
+            mu,
+            lambd,
+            q_mat,
         )
-        self.shade_estimate = undo_batch_process(
-            self._unroll_estimate(self.shade_component), self.dh.boolean_masks.daytime
+        key = tuple((a.shape, a.tobytes()) for a in constants)
+        if problem is None or key != old_key:
+            problem = self.make_osd_problem(mu=mu, lambd=lambd, q_mat=q_mat)
+            # A new problem can expose diagnostics even when the solve raises.
+            # Keep a reused problem's previous status private until it returns.
+            self.osd_problem = problem
+        else:
+            # A previous solution must never pass validation for a new run.
+            for variable in problem.variables():
+                variable.value = None
+        for name, weight in dict(w1=w1, w2=w2, w3=w3, w4=w4).items():
+            problem.param_dict[name].value = _weight_value(name, weight)
+
+        # Retain the DPP compilation cache without carrying solver state or
+        # settings between independent points in a regularization sweep.
+        problem.solve(solver=solver, verbose=verbose, warm_start=False)
+        self.osd_problem = problem
+        _validate_shade_fit(problem, grid.values)
+        try:
+            self._reconstruct(problem.var_dict)
+        except Exception:
+            self._clear_results()
+            raise
+        self._problem_key = key
+
+    def _reconstruct(self, variables):
+        # Retain only the daily observations needed by the annual report.
+        clear = self.dh.daily_flags.clear
+        self._clear_day_totals = pd.Series(
+            np.sum(self.data, axis=0)[clear],
+            index=self.dh.day_index.dayofyear[clear],
+            name="empirical",
+        )
+        self._fit_sampling = self.dh.data_sampling
+        self.clear_sky_component = variables["clear-sky"].value / self.scale_factor
+        self.shade_component = variables["shade"].value / self.scale_factor
+        self.residual_component = variables["residual"].value / self.scale_factor
+        self.clear_sky_estimate = self._to_clock(
+            self._unroll_estimate(self.clear_sky_component)
+        )
+        self.shade_estimate = self._to_clock(
+            self._unroll_estimate(self.shade_component)
+        )
+        self.residual_estimate = self._to_clock(
+            self._unroll_estimate(self.residual_component)
         )
         self.power_estimate = self.clear_sky_estimate - self.shade_estimate
-        self.residual_estimate = undo_batch_process(
-            self._unroll_estimate(self.residual_component),
-            self.dh.boolean_masks.daytime,
-        )
 
     def analyze_yearly_energy(self):
+        """Interpolate daily energy within the fitted range of declinations.
+
+        Dates rounding to a terminal row retain its value beyond the last
+        interpolation point. Other out-of-range dates have NaN model values.
+        Empirical totals, dates and sampling refer to the accepted fit.
+        With no prior fit attempt, this method runs the default fit.
+        After a failed fit, rerun with the desired settings before computing
+        annual energy.
+        """
         if not self.has_run:
+            if self._run_attempted:
+                raise RuntimeError(
+                    "Run shade analysis successfully before reporting energy."
+                )
             self.run()
 
-        # get scale factor for converting column sum to energy
-        N = self.dh.data_sampling
-        scale = N / 60
-        # construct function to map from declination angle to total daily
-        # integral of component
-        f_loss = interp1d(
-            self.data_transformed.index.values,
-            np.sum(self.shade_component, axis=1) * scale,
-            bounds_error=False,
-            fill_value="extrapolate",
-        )
-        f_clear = interp1d(
-            self.data_transformed.index.values,
-            np.sum(self.clear_sky_component, axis=1) * scale,
-            bounds_error=False,
-            fill_value="extrapolate",
-        )
+        scale = self._fit_sampling / 60
+        days = np.arange(1, 366)
+        angles = delta_cooper(days)
+        covered = self._declination_rows(angles) >= 0
+        grid = self.data_transformed.index.to_numpy()
+        order = np.argsort(grid)
 
-        avg_energy = pd.DataFrame(
-            data=np.sum(self.data, axis=0), index=self.dh.day_index
-        )
-        avg_energy["doy"] = avg_energy.index.day_of_year
-        avg_energy = avg_energy.loc[self.dh.daily_flags.clear]
-        avg_energy = avg_energy.groupby("doy").mean() * scale
-        avg_energy.columns = ["empirical"]
-        sl = f_loss(delta_cooper(np.arange(365) + 1))
-        cs = f_clear(delta_cooper(np.arange(365) + 1))
+        def daily_energy(component):
+            energy = np.full(days.size, np.nan)
+            # np.interp holds the endpoint value within the last half-bin.
+            totals = component.sum(axis=1) * scale
+            energy[covered] = np.interp(angles[covered], grid[order], totals[order])
+            return energy
+
+        avg_energy = self._clear_day_totals.groupby(level=0).mean() * scale
+        sl = daily_energy(self.shade_component)
+        cs = daily_energy(self.clear_sky_component)
         self.year_analysis_df = pd.DataFrame(
             data={"shade loss": sl, "clear sky": cs, "SD model": cs - sl},
-            index=np.arange(365) + 1,
+            index=days,
         )
         self.year_analysis_df = self.year_analysis_df.join(avg_energy)
 
@@ -188,36 +403,67 @@ class ShadeAnalysis:
             )
         return plt.gcf()
 
-    def _unroll_normalized_shade_loss(self):
-        M = self.data_transformed.shape[1]
-        unrolled = np.zeros((M, self.dh.num_days))
+    @property
+    def unrolled_shade(self):
+        """Legacy diagnostic on the fitted daylight grid, expanded by date.
+
+        Use ``shade_fraction`` for clock-time ratios and annotation eligibility.
+        """
+        if self.shade_component is None or self.clear_sky_component is None:
+            return None
         metric = np.zeros_like(self.shade_component)
-        # cond = ~np.isclose(self.clear_sky_component, 0)
-        cond = self.clear_sky_component >= 0.02 * np.nanquantile(
-            self.clear_sky_component, 0.98
+        clear = self.clear_sky_component
+        cond = (clear > 0) & (clear >= 0.02 * np.nanquantile(clear, 0.98))
+        np.divide(self.shade_component, clear, out=metric, where=cond)
+        return self._unroll_estimate(metric)
+
+    @property
+    def shade_fraction(self):
+        """Fraction of reconstructed clear-sky power lost to shade.
+
+        The matrix follows the corrected clock of ``filled_data_matrix``.
+        Exporting ``shade_detect`` to the handler data frames reverses any
+        time shifts to align flags with the observation clock.
+
+        Assess finite daylight samples with clear power at least 2% of
+        estimated capacity. NaN means unassessed, including night and
+        unavailable dates. Returns None before a fit.
+        """
+        clear, shade = self.clear_sky_estimate, self.shade_estimate
+        if clear is None or shade is None:
+            return None
+        eligible = (
+            self.dh.boolean_masks.daytime
+            & np.isfinite(clear)
+            & np.isfinite(shade)
+            & (clear > 0)
+            & (clear >= 0.02 * self.dh.capacity_estimate)
         )
-        metric[cond] = self.shade_component[cond] / self.clear_sky_component[cond]
-        for ix, d in enumerate(
-            my_round(delta_cooper(self.dh.day_index.dayofyear.values), 1)
-        ):
-            slct = self.data_transformed.index == d
-            unrolled[:, ix] = metric[slct, :]
-        self.unrolled_shade = unrolled
+        return np.divide(shade, clear, out=np.full(clear.shape, np.nan), where=eligible)
 
     def _unroll_estimate(self, estimate):
-        """
-        Creates the "normalized" view of the data, with no nighttime and
-        M data points per day. The energy content of the columns are correct.
-        """
-        M = self.data_transformed.shape[1]
-        unrolled = np.zeros((M, self.dh.num_days))
-        for ix, d in enumerate(
-            my_round(delta_cooper(self.dh.day_index.dayofyear.values), 1)
-        ):
-            # print('unrolling, delta =', d)
-            slct = self.data_transformed.index == d
-            unrolled[:, ix] = estimate[slct, :]
+        """Expand fitted profiles to daylight bins by calendar date."""
+        rows = self._declination_rows()
+        covered = rows >= 0
+        unrolled = np.full((estimate.shape[1], len(rows)), np.nan)
+        unrolled[:, covered] = estimate[rows[covered]].T
         return unrolled
+
+    def _to_clock(self, unrolled):
+        """Resample covered dates only, leaving entire missing columns as NaN."""
+        daytime = self.dh.boolean_masks.daytime
+        covered = self.reconstruction_coverage
+        if covered.all():
+            return undo_batch_process(unrolled, daytime)
+        result = np.full(daytime.shape, np.nan)
+        result[:, covered] = undo_batch_process(
+            unrolled[:, covered], daytime[:, covered]
+        )
+        return result
+
+    def _shade_annotations(self, threshold):
+        fraction = self.shade_fraction
+        return np.ma.array(fraction >= threshold, mask=~np.isfinite(fraction))
 
     def plot_annotated_polar(
         self,
@@ -229,60 +475,62 @@ class ShadeAnalysis:
         t=0.25,
         figsize=(10, 6),
     ):
-        # print('starting')
-        if self.unrolled_shade is None:
-            self._unroll_normalized_shade_loss()
-        unrolled = self.unrolled_shade
-        # print('1')
-        bool_mask = undo_batch_process(unrolled, self.dh.boolean_masks.daytime) >= t
-        # print('2')
-        self.dh.augment_data_frame(bool_mask, "shade_detect")
-        # print('3')
-        fig = self.dh.plot_polar_transform(
-            lat=lat,
-            lon=lon,
-            tz_offset=tz_offset,
-            elevation_round=elevation_round,
-            azimuth_round=azimuth_round,
-            alpha=1,
-        )
-        ax = fig.axes[0]
-        # print('4')
-        pt2 = PolarTransform(
-            self.dh.data_frame["shade_detect"].astype(float),
-            lat,
-            lon,
-            tz_offset=tz_offset,
-            boolean_selection=self.dh.data_frame["clear-day"],
-            normalize_data=False,
-        )
+        """Overlay shade detections on the polar plot for covered clear days.
 
-        # print('5')
-        pt2.transform(
-            agg_func=np.nanmean,
-            elevation_round=elevation_round,
-            azimuth_round=azimuth_round,
+        Only eligible ``shade_fraction`` samples contribute to the polar
+        averages. Other samples have missing ``shade_detect`` flags in both
+        handler data frames. The detection threshold ``t`` is inclusive.
+        A bin can have a shade detection even if measured power is missing.
+        A refit by the exporting analysis marks its flags missing until the
+        next explicit export.
+        """
+        self.dh.augment_data_frame(self._shade_annotations(t), "shade_detect")
+        self._exported_key = self.dh._flag_key("shade_detect")
+        self.dh._shade_export_owner = self._export_token
+        self.dh.augment_data_frame(self.dh.daily_flags.clear, "clear-day")
+        detected = self.dh.data_frame[self._exported_key]
+        clear_days = self.dh.data_frame[self.dh._flag_key("clear-day")]
+        power = self.dh.data_frame[self.dh.use_column]
+        polar = PolarTransform(
+            power, lat, lon, tz_offset=tz_offset, boolean_selection=clear_days
         )
-        # print('6')
-        pt2.transformed_data = pt2.transformed_data.round()
-        pt2.transformed_data[np.isclose(pt2.transformed_data, 0)] = np.nan
-        # print('7')
-        fig = pt2.plot_transformation(ax=ax, cmap="Set1", alpha=0.40, cbar=False)
-        plt.scatter(0, 0, color="red", alpha=0.55, label="detected shade", marker="s")
-        plt.legend()
+        # Use one grid, with independent means for measured power and
+        # eligible detections. Missing values in either layer stay missing.
+        signals = pd.DataFrame({"power": power, "shade": detected.astype(float)})
+        groups = polar._group_by_angle(signals, elevation_round, azimuth_round)
+        means = groups[["power", "shade"]].mean()
+        fig, ax = plt.subplots(figsize=figsize)
+        if means.empty:
+            ax.set_title("No clear-day data above the horizon")
+            return fig
+        grid = means.unstack("azimuth_angle").sort_index(ascending=False)
+        has_power = grid["power"].notna().to_numpy().any()
+        if has_power:
+            sns.heatmap(grid["power"].clip(lower=0), ax=ax, cmap="plasma")
+        majority = grid["shade"] > 0.5
+        if majority.to_numpy().any():
+            sns.heatmap(
+                majority.astype(float).where(majority),
+                ax=ax,
+                cmap="Set1",
+                alpha=0.40,
+                cbar=False,
+            )
+            ax.scatter(
+                [], [], color="red", alpha=0.55, label="detected shade", marker="s"
+            )
+            ax.legend()
+        elif not has_power:
+            ax.set_title("No measured power or shade detections above the horizon")
         return fig
 
     def plot_annotated_heatmap(self, t=0.25, figsize=(12, 6)):
-        if self.unrolled_shade is None:
-            self._unroll_normalized_shade_loss()
-        unrolled = self.unrolled_shade
+        """Mark eligible clock samples with ``shade_fraction >= t``."""
         fig = self.dh.plot_heatmap(matrix="filled", figsize=figsize)
-        annotate = undo_batch_process(unrolled, self.dh.boolean_masks.daytime) >= t
-        annotate = np.asarray(annotate, dtype=float)
-        annotate[annotate == 0] = np.nan
+        annotate = np.where(self._shade_annotations(t).filled(False), 1.0, np.nan)
         with sns.axes_style("white"):
             plt.imshow(annotate, aspect="auto", cmap="Set1", alpha=0.5)
-            plt.scatter(0, 0, color="red", alpha=0.45, label="detected shade")
+            plt.scatter([], [], color="red", alpha=0.45, label="detected shade")
             plt.legend()
         plt.title("Measured power with shaded periods marked")
         return fig
@@ -335,8 +583,13 @@ class ShadeAnalysis:
         agg_by_azimuth["delta"] = my_round(
             delta_cooper(self.dh.day_index.dayofyear.values), 1
         )
-        # select only clear days
-        agg_by_azimuth = agg_by_azimuth.iloc[self.dh.daily_flags.clear]
+        # Empty masks carry no shape information, even on a flagged clear day.
+        selected = self.dh.daily_flags.clear & self.dh.boolean_masks.daytime.any(axis=0)
+        if not selected.any():
+            raise ValueError(
+                "Shade analysis requires a clear day with daylight samples."
+            )
+        agg_by_azimuth = agg_by_azimuth.iloc[selected]
         agg_by_azimuth = agg_by_azimuth.groupby("delta").mean()
         agg_by_azimuth = agg_by_azimuth.iloc[::-1]
         agg_by_azimuth.columns = np.round(
@@ -351,42 +604,47 @@ class ShadeAnalysis:
     def make_osd_problem(
         self, w1=20, w2=1e0, w3=5e2, w4=3e-1, mu=None, lambd=None, q_mat=None
     ):
-        if mu is None:
-            mu = MU
-        if lambd is None:
-            lambd = LAMBDr
-        if q_mat is None:
-            q_mat = Qr
-        rank = q_mat.shape[1]
+        """Build the native CVXPY problem with four reusable penalty weights."""
         y = self.data_transformed.values
+        mu, lambd, q_mat = _shade_basis(mu, lambd, q_mat)
+        if (
+            (mu.size != 1 and mu.shape not in ((y.shape[1],), (1, y.shape[1])))
+            or lambd.ndim != 1
+            or q_mat.shape != (y.shape[1], lambd.size)
+        ):
+            raise ValueError(
+                "The clear-sky basis must match the daylight grid and spectrum."
+            )
+        if not all(np.isfinite(a).all() for a in (mu, lambd, q_mat)) or np.any(
+            lambd <= 0
+        ):
+            raise ValueError(
+                "The clear-sky basis must be finite with positive eigenvalues."
+            )
+
+        def parameter(name, weight):
+            if isinstance(weight, cvx.Parameter):
+                return weight
+            return cvx.Parameter(
+                name=name, nonneg=True, value=_weight_value(name, weight)
+            )
+
+        w1 = parameter("w1", w1)
+        w2 = parameter("w2", w2)
+        w3 = parameter("w3", w3)
+        w4 = parameter("w4", w4)
         use_set = ~np.isnan(y)
         x1 = cvx.Variable(y.shape, name="residual")
         x2 = cvx.Variable(y.shape, name="clear-sky")
         x3 = cvx.Variable(y.shape, name="shade")
         t = 0.95
 
-        # z2 = cvx.Variable((y.shape[0], BASIS.shape[0]), name='clear-sky-basis')
-        z2 = cvx.Variable((rank, y.shape[0]), name="clear-sky-basis")
-        M = cvx.Parameter(
-            (y.shape[1], rank),
-            value=np.block(
-                [
-                    [np.diag(np.sqrt(np.divide(1.0, lambd)))],
-                    [np.zeros((y.shape[1] - rank, rank))],
-                ]
-            ),
-        )
-
-        # phi1 = cvx.sum_squares(x1)
+        z2 = cvx.Variable((lambd.size, y.shape[0]), name="clear-sky-basis")
+        # A fixed whitening matrix keeps w2 * phi2 DPP. Padding the matrix
+        # with zero rows leaves the squared norm unchanged.
+        M = np.diag(1 / np.sqrt(lambd))
         phi1 = cvx.sum(0.5 * cvx.abs(x1) + (t - 0.5) * x1)
-        #### Original formulation based on smoothness
-        # phi2 = cvx.sum_squares(cvx.diff(x2, k=2, axis=1))
-        #### Simple basis constraint formulation---incorrect because it
-        # doesn't include the power spectrum
-        # phi2 = cvx.sum_squares(z2 @ BASIS - x2)
-        #### Truncated covariance matrix class
         phi2 = 0.5 * cvx.sum_squares(M @ z2)
-        #### add smoothness along vertical axis
         phi2 += 1e3 * cvx.sum_squares(cvx.diff(x2, k=2, axis=0))
 
         phi3 = cvx.sum_squares(cvx.diff(x3, k=2, axis=0)) + cvx.sum_squares(
@@ -398,10 +656,7 @@ class ShadeAnalysis:
             y[use_set] == (x1 + x2 - x3)[use_set],
             x2 >= 0,
             cvx.diff(x2, k=2, axis=0) <= 0,
-            x2[:, 0] == 0,
-            x2[:, -1] == 0,
-            # cvx.diff(x2, k=4, axis=1) <= 0,
-            x2 - np.tile(mu, (y.shape[0], 1)) == (q_mat @ z2).T,
+            x2 - np.tile(mu, (y.shape[0], 1)) == (q_mat.copy() @ z2).T,
             x3 >= 0,
         ]
 
@@ -423,6 +678,10 @@ def batch_process(data, mask, power=8, scale=None):
         y = data[:, col_ix] * scale
         energy = np.sum(y)
         msk = mask[:, col_ix]
+        if not msk.any():
+            if np.any(y != 0):
+                output[:, col_ix] = np.nan
+            continue
         xs = np.linspace(0, 1, int(np.sum(msk)))
         interp_f = interp1d(xs, y[msk])
         resampled_signal = interp_f(xs_new)
@@ -433,26 +692,56 @@ def batch_process(data, mask, power=8, scale=None):
     return output
 
 
+def _daylight_map(m, n):
+    """Nonnegative overlap weights from m unit cells to n daylight samples."""
+    if n > m:
+        # Subdivide uniformly so the end intervals receive the same share
+        # of a flat signal as the interior intervals at high sampling rates.
+        cuts = np.linspace(0, m, n + 1)[1:-1]
+    else:
+        # In [0, m], the endpoint samples of batch_process are centered at
+        # 0.5 and m - 0.5. Cut halfway between successive native samples.
+        centers = np.linspace(0.5, m - 0.5, n)
+        cuts = (centers[:-1] + centers[1:]) / 2
+    # Each segment between consecutive boundaries belongs to exactly one
+    # source cell and one target interval. Each source column sums to one.
+    edges = np.union1d(np.arange(m + 1), cuts)
+    source = edges[:-1].astype(int)
+    target = np.searchsorted(cuts, edges[:-1], side="right")
+    return csr_matrix((np.diff(edges), (target, source)), shape=(n, m))
+
+
 def undo_batch_process(data, mask, scale=None):
-    if scale is None:
-        scale = 1
-    output = np.zeros_like(mask, dtype=float)
-    xs_old = np.linspace(0, 1, data.shape[0])
-    for col_ix in range(data.shape[1]):
-        # the number of non-zero data points on that day
-        n_pts = np.sum(mask[:, col_ix])
-        # a linear space of n_pts values between 0 and 1
-        xs_new = np.linspace(0, 1, n_pts)
-        # the energy content of each column before the transformation
-        energy = np.sum(data[:, col_ix])
-        # the mapping from the old index to the data
-        interp_f = interp1d(xs_old, data[:, col_ix] / scale)
-        # transform the signal to the new length
-        resampled_signal = interp_f(xs_new)
-        # correct the energy contet
-        resampled_signal = resampled_signal * energy / np.sum(resampled_signal)
-        # insert the data into the daytime index values
-        output[mask[:, col_ix], col_ix] = resampled_signal
+    """Map daylight profiles to the native clock while preserving column sums.
+
+    Both grids use the original sampling interval in hours to convert the
+    sum of a capacity-restored profile to energy. Input and output have the
+    same units. The legacy ``scale`` argument has no effect on those units.
+
+    Downsampling uses midpoint cuts between endpoint-aligned samples.
+    Upsampling uses equal-width target intervals. The daylight mask must
+    specify every slot. With no daylight slots, a zero profile gives a zero day.
+    Any other profile is unavailable and gives a column of NaNs.
+    """
+    data = np.asarray(data)
+    if np.ma.is_masked(mask) or np.any(pd.isna(np.asarray(mask))):
+        raise ValueError("The daylight mask must not contain missing values.")
+    mask = np.asarray(mask, dtype=bool)
+    if data.ndim != 2 or mask.ndim != 2 or data.shape[1] != mask.shape[1]:
+        raise ValueError("Expected two matrices with the same number of days.")
+    if not data.shape[0]:
+        raise ValueError("Expected at least one transformed daylight sample.")
+    output = np.zeros(mask.shape, dtype=float)
+    counts = mask.sum(axis=0)
+    for n in np.unique(counts):
+        days = np.flatnonzero(counts == n)
+        if n == 0:
+            unavailable = np.any(data[:, days] != 0, axis=0)
+            output[:, days[unavailable]] = np.nan
+            continue
+        mapped = _daylight_map(data.shape[0], n) @ data[:, days]
+        day, slot = np.nonzero(mask[:, days].T)
+        output[slot, days[day]] = mapped.T.ravel()
     return output
 
 
@@ -467,6 +756,12 @@ def delta_cooper(day_of_year):
 
 
 def make_class_parameters(az_max=None, az_min=None, tl_max=None, tl_min=None, rank=6):
+    """Compute PCA parameters for the selected azimuth and tilt range.
+
+    The first call or direct access to ``shade.DATA_CORPUS`` loads the shared
+    DataFrame. Ordinary shade fits use the packaged basis and skip this read.
+    """
+    corpus = _load_data_corpus()
     query = []
     if az_max is not None:
         query.append("az <= {}".format(az_max))
@@ -477,10 +772,10 @@ def make_class_parameters(az_max=None, az_min=None, tl_max=None, tl_min=None, ra
     if tl_min is not None:
         query.append("tl >= {}".format(tl_min))
     if len(query) == 0:
-        data = DATA_CORPUS.values
+        data = corpus.values
     else:
         query = " & ".join(query)
-        data = DATA_CORPUS.query(query).values
+        data = corpus.query(query).values
     mu = np.average(data, axis=0)
     data_tilde = data - mu
     cov = data_tilde.T @ data_tilde / data_tilde.shape[0]
@@ -490,3 +785,7 @@ def make_class_parameters(az_max=None, az_min=None, tl_max=None, tl_min=None, ra
     evecs = evecs[:, ::-1]
     q_mat = evecs[:, :rank]
     return {"mu": mu, "lambd": lambd, "q_mat": q_mat}
+
+
+# Keep the same wildcard imports even before DATA_CORPUS has been loaded.
+__all__ = [name for name in __dir__() if not name.startswith("_")]

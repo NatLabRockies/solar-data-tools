@@ -93,12 +93,14 @@ os.makedirs(RESULT_DIR, exist_ok=True)
 if __name__ == "__main__":
     # Dask Local client Setup
     client_setup = LocalClient(workers=WORKERS, threads=THREADS, memory=MEMORY)
-    # Dask Local Client Initialization
-    client = client_setup.init_client()
+    try:
+        with client_setup.init_client() as client:
+            dask_tool = Runner(client=client, output_path=RESULT_DIR)
+            dask_tool.set_up(
+                KEYS, data_plug=data_plug, fix_shifts=True, verbose=VERBOSE
+            )
 
-    # Dask Tool initialization and set up
-    dask_tool = Runner(client=client, output_path=RESULT_DIR)
-    dask_tool.set_up(KEYS, data_plug=data_plug, fix_shifts=True, verbose=VERBOSE)
-
-    # Dask Tool Task Compute and client shutdown
-    dask_tool.get_result()
+            dask_tool.get_result()
+    finally:
+        if client_setup.cluster is not None:
+            client_setup.cluster.close()

@@ -50,11 +50,16 @@ data_plug.get_data(("filename",))
 
 ### 2. S3Bucket DataPlug
 
-- **Description**: Retrieving and cleaning solar data from S3 Bucket. And provides a function to get the full key list inside the given bucket name.
-- **Initialization**:
-`api_key`: Your API key for accessing the PVDAQ data.
-And also assumes the AWS configuration has been set up in local environment
-- **`get_data` Tuple input**: Expects a single string value in the tuple, specifying the key of the file in the bucket. Example to call get_data method:
+Configure AWS access in your environment and supply the bucket name.
+`_pull_keys()` collects all pages of the listing, including each object's
+full prefix and extension. An empty bucket gives an empty list. Pass each
+key to `get_data` in a one-element tuple.
+
 ```python
-data_plug.get_data(("s3-file-key",))
+from sdt_dask.dataplugs.S3Bucket_plug import S3Bucket
+
+data_plug = S3Bucket(bucket_name="example-bucket")
+keys = [(key,) for key in data_plug._pull_keys()]
+if keys:
+    data = data_plug.get_data(keys[0])
 ```

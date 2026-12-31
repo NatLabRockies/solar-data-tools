@@ -43,6 +43,10 @@ Runner Tool. Each clientPlug uses the user-defined configurations required to
 set up the Clusters and initialize the dask clients. A corresponding `requirements.txt`
 file for each ClientPlug is located `solar-data-tools/sdt_dask/clients/requirements/`
 
+Each example below configures a dedicated cluster. Use the
+[client and cluster cleanup pattern](../README.md#client-and-cluster-ownership)
+when starting it. The caller must close both resources even if a run fails.
+
 ### 1. LocalClient ClientPlug (`clients/local_client.py`)
 * **Description**: Initializing Dask Client on Local system
 * **Initialization**:
@@ -59,7 +63,6 @@ client_setup = LocalClient(workers=3,
                            threads=2,
                            memory=6.0,
                            processes='False')
-client = client_setup.init_client()
 ```
 
 Note: For more information on Local cluster arguments, refer to [the Dask docs.](https://docs.dask.org/en/stable/deploying-python.html#reference)
@@ -90,7 +93,6 @@ client_setup = FargateClient(workers=3,
                              vpc=VPC,
                              region_name=AWS_DEFAULT_REGION,
                              environment=ENVIRONMENT)
-client = client_setup.init_client()
 ```
 
 Note: For more information on Fargate Cluster arguments, refer to [the Dask docs.](https://cloudprovider.dask.org/en/latest/aws.html)
@@ -123,7 +125,6 @@ client_setup = AzureClient(workers=3,
                            vm_size=cpu,
                            public_ingress=True,
                            disk_size=30)
-client = client_setup.init_client()
 ```
 
 Note: For more information on Azure VM Cluster arguments, refer to [the Dask docs.](https://cloudprovider.dask.org/en/latest/azure.html)
@@ -185,7 +186,6 @@ client_setup.dask_config.set({'distributed.worker.memory.target': 0.95})
 # memory limit
 client_setup.dask_config.set({'distributed.worker.memory.terminate': False})
 
-client = client_setup.init_client()
 ```
 
 Note: For more information on the Dask configuration please visit [the Dask docs.](https://docs.dask.org/en/latest/configuration.html)

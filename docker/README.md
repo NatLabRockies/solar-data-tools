@@ -7,10 +7,13 @@ need to match are `numpy`, `dask`, `dask-cloudprovider`, and `distributed`.
 ## Using the provided Docker image (recommended)
 For your convenience, we provide a pre-built Docker image with the SDT and Dask dependencies installed for you to run the Dask tool out of the box
 (provided you don't need any custom dataplugs). This image can be found under `slacgismo/sdt-v1:latest` and has the
-optional Dask dependencies installed (using `pip install solar-data-tools[dask]`).
+optional Dask dependencies installed. The Dask extra includes `boto3` for the
+S3 data plug. The sample Dockerfile pins its version in the same install
+command so pip can resolve the shared `botocore` dependency with `aiobotocore`.
 
-If you create your local environment using the recommended method in the installation guide (`pip install -e ".[dask]"`),
-these dependencies should already match the provided `slacgismo/sdt-v1` image. Note that your local environment needs to have Python 3.12 installed.
+Use Python 3.12 locally with the provided image. The development install
+(`pip install -e ".[dask]"`) leaves the `boto3` version open, so check the
+resolved versions when matching an existing image.
 
 ## Creating your own image
 
@@ -30,7 +33,7 @@ Adjust the `Dockerfile` in the `docker/` directory to fit your needs (e.g. add a
 any custom dataplug). To install your development branch (e.g. `my_dev_branch`) on your image,
 replace the installation line in the `Dockerfile` with:
 ```bash
-pip install solar-data-tools@git+https://github.com/my_username/solar-data-tools@my_dev_branch
+RUN pip install "solar-data-tools[dask] @ git+https://github.com/my_username/solar-data-tools@my_dev_branch" "boto3==1.34.131"
 ```
 
 ### Build your image

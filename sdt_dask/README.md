@@ -29,10 +29,14 @@ To install the development version of this tool, in a fresh Python environment, 
 $ pip install -e ".[dask]"
 ```
 
-This will install the needed packages to run the tool. Note that your local environment needs to have **Python 3.12 installed
-if you'd like to use our provided Docker image** to run on the cloud. The command above will take care of installing the specific
-versions needed to match the installed packages on the Docker image. For more information on the Docker support we provide,
-see [the Docker README](../docker/README.md).
+The Dask extra includes `boto3` for the S3 data plug. You can check the
+installation without connecting to AWS by running
+`python -c "from sdt_dask.dataplugs.S3Bucket_plug import S3Bucket"`.
+
+For the provided Docker image, use Python 3.12 locally. The extra pins the
+main Dask packages, but other versions can differ. Check the scheduler,
+workers and local environment before running a job. See the
+[Docker README](../docker/README.md).
 
 ## Basic Usage
 
@@ -41,21 +45,34 @@ Then provide a Dataplug, a list of keys, and any custom arguments you wish pass 
 Keys should be a list of tuples according to the dataplug requirements (see the dataplugs [documentation](dataplugs/README.md) for more info).
 Finally, call `get_result()` to run and save the dask report and summary report.
 
-The following is an example using a local client and local CSVs:
+### Client and cluster ownership
+
+Earlier versions called `client.shutdown()` after writing the reports.
+`get_result()` now leaves the supplied client and cluster running, so you
+can submit more work after success or failure. If you previously relied
+on automatic shutdown, add cleanup where you create the resources.
+
+For a dedicated cluster, use the client as a context manager and close the
+cluster in `finally`. This also releases dedicated cloud workers when setup,
+computation or report writing fails. Keep shared resources open for their
+owner to close.
+
 ```python
 from sdt_dask.dask_tool.runner import Runner
 from sdt_dask.dataplugs.csv_plug import LocalFiles
 from sdt_dask.clients.local_client import LocalClient
 
-client_setup = LocalClient(workers=4, threads=3, memory=5)
-client = client_setup.init_client()
-
 dataplug = LocalFiles(path_to_files=path_to_files)
 keys = some_list_of_file_names
-
-runner = Runner(client, output_path=paht_to_output_dir)
-runner.set_up(keys, dataplug, fix_shifts=True, verbose=True)
-runner.get_result()
+client_setup = LocalClient(workers=4, threads=3, memory=5)
+try:
+    with client_setup.init_client() as client:
+        runner = Runner(client, output_path="../results/")
+        runner.set_up(keys, dataplug, fix_shifts=True, verbose=True)
+        runner.get_result()
+finally:
+    if client_setup.cluster is not None:
+        client_setup.cluster.close()
 ```
 
 Examples usage of other combinations of provided dataplugs and clients can be found in the [examples](examples) directory.
