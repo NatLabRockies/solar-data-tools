@@ -14,6 +14,17 @@ or if you would like to use MOSEK, install the optional dependency as well:
 $ pip install "solar-data-tools[mosek]"
 ```
 
+For outage detection with the default `OutagePipeline` ensemble or the
+`"XGBoost"` classifier, install the anomaly extra.
+
+```bash
+$ pip install "solar-data-tools[anomaly]"
+```
+
+With the base installation, select a classifier such as
+`OutagePipeline(sites, ndil, model_residuals="SVM")` or pass your own
+scikit-learn compatible classifier.
+
 ## Install with conda
 
 ```{warning}

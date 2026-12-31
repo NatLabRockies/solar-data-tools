@@ -87,10 +87,11 @@ class MultiDataHandler:
             self.filled_mat = dict_mat
 
     def dilate(self, ndil=None):
-        """
-        This method dilates the datasets and construct a dictionary of dilated matrices
-        :param ndil: number of step by day after the dilution
-        :type ndil: int, optional
+        """Resample each site's full record and select its common days.
+
+        With ``ndil`` samples per day, dilation uses the original handler's
+        daylight bounds and day coordinates, even after a split. If omitted,
+        use the aligned filled matrices without resampling.
         """
         if ndil is None:
             self.dil_mat = self.filled_mat
@@ -232,6 +233,13 @@ class MultiDataHandler:
 def train_test_split(
     multidata: MultiDataHandler, test_size=None, train_size=None, shuffle=True
 ):
+    """Split common days into chronological fitting and test partitions.
+
+    With ``shuffle=True``, randomize membership before ordering each partition
+    by date. Otherwise, reserve the last days for testing. Matrix columns
+    follow the partition's ``common_days``. Each ``good_days`` mask still spans
+    the original site's entire day index, so either partition can be dilated.
+    """
     if test_size is None and train_size is None:
         raise ValueError("Missing one argument of size")
     elif test_size is None:
@@ -241,45 +249,42 @@ def train_test_split(
     elif train_size + test_size != 1:
         raise ValueError("Incompatible arguments given")
 
-    X1 = MultiDataHandler()
-    X2 = MultiDataHandler()
-    X1.raw_handler = multidata.raw_handler
-    X2.raw_handler = multidata.raw_handler
-    X1.keys = multidata.keys
-    X2.keys = multidata.keys
     if multidata.common_days is None or multidata.filled_mat is None:
         multidata.align()
     n = len(multidata.common_days)
     split = int(train_size * n)
-    if shuffle:
-        indices = np.random.permutation(n)
-        train_indices = indices[:split]
-        test_indices = indices[split:]
-    else:
-        train_indices = list(range(split))
-        test_indices = list(range(split, n))
-    X1.common_days = multidata.common_days[train_indices]
-    X2.common_days = multidata.common_days[test_indices]
-    X1.filled_mat = {}
-    X2.filled_mat = {}
-    X1.good_days = {}
-    X2.good_days = {}
-    for key in multidata.keys:
-        X1.good_days[key] = multidata.good_days[key][train_indices]
-        X2.good_days[key] = multidata.good_days[key][test_indices]
-        X1.filled_mat[key] = multidata.filled_mat[key][:, train_indices]
-        X2.filled_mat[key] = multidata.filled_mat[key][:, test_indices]
-    if multidata.dil_mat is not None:
-        X1.dil_mat = {}
-        X2.dil_mat = {}
-        for key in multidata.keys:
-            X1.dil_mat[key] = multidata.dil_mat[key][:, train_indices]
-            X2.dil_mat[key] = multidata.dil_mat[key][:, test_indices]
-    if multidata.random_mat is not None:
-        X1.random_mat = multidata.random_mat[:, train_indices]
-        X2.random_mat = multidata.random_mat[:, test_indices]
-        X1.failure_mat = multidata.failure_mat[:, train_indices]
-        X2.failure_mat = multidata.failure_mat[:, test_indices]
-        X1.target = multidata.target
-        X2.target = multidata.target
-    return X1, X2
+    indices = np.random.permutation(n) if shuffle else np.arange(n)
+
+    def partition(columns):
+        columns = columns[np.argsort(multidata.common_days[columns])]
+        part = MultiDataHandler()
+        part.raw_handler = multidata.raw_handler
+        part.keys = multidata.keys
+        part.common_days = multidata.common_days[columns]
+
+        # Aligned column numbers are not day positions in a raw handler.
+        part.good_days = {}
+        for key in part.keys:
+            dates = part.raw_handler[key].day_index
+            mask = np.isin(dates, part.common_days)
+            if not np.array_equal(dates[mask], part.common_days):
+                raise ValueError(
+                    f"Day index for {key} does not match the partition dates"
+                )
+            part.good_days[key] = mask
+
+        part.filled_mat = {
+            key: multidata.filled_mat[key][:, columns] for key in part.keys
+        }
+        if multidata.dil_mat is not None:
+            part.dil_mat = {
+                key: multidata.dil_mat[key][:, columns] for key in part.keys
+            }
+        if multidata.random_mat is not None:
+            part.random_mat = multidata.random_mat[:, columns]
+        if multidata.failure_mat is not None:
+            part.failure_mat = multidata.failure_mat[:, columns]
+        part.target = multidata.target
+        return part
+
+    return partition(indices[:split]), partition(indices[split:])

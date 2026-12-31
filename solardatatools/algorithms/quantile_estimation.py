@@ -21,7 +21,8 @@ class PVQuantiles:
 
     ``sig_original`` and ``quantiles_original`` use the regular sampling grid
     on that clock. Observations retain their NaNs. Fitted quantiles can be
-    defined at those gaps.
+    defined at those gaps. The Fourier periods are one day and 365.2425 days
+    on the dilated grid.
     """
 
     def __init__(
@@ -73,7 +74,7 @@ class PVQuantiles:
     ):
         spq = SmoothPeriodicQuantiles(
             num_harmonics=self.num_harmonics,
-            periods=[self.nvals_dil, 365.24225 * self.nvals_dil],
+            periods=[self.nvals_dil, 365.2425 * self.nvals_dil],
             standing_wave=[True, False],
             trend=False,
             quantiles=quantile_levels,

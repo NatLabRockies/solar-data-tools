@@ -74,6 +74,9 @@ dev = [
 mosek = [
     "mosek"
 ]
+anomaly = [
+    "xgboost"
+]
 dask = [
     "numpy==2.0", # to match provided sdt docker image
     "dask==2024.5.2", # to match provided sdt docker image

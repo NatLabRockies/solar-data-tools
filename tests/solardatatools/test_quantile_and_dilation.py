@@ -48,6 +48,9 @@ class TestQuantileDilation(unittest.TestCase):
                 regularization=0.5,
                 verbose=False,
             )
+        np.testing.assert_array_equal(
+            dh.quantile_object.spq_object.periods, [21, 365.2425 * 21]
+        )
         # check dilation
         dil_entries_close = np.isclose(
             dh.quantile_object.dilation_object.signal_dil,
